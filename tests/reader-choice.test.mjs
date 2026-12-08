@@ -60,7 +60,9 @@ test("the server reads stored jobs and uploads from older clients using only GLM
   db.close();
 
   wakeSharedReader();
-  for (let i = 0; i < 400; i++) {
+  // Wait by wall-clock time: a cold first run on a slower machine needs longer
+  // than a fixed number of short timer ticks.
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
     if (store.snapshot().session.rows.every(row => row.status === "done" || row.status === "error")) break;
     await new Promise(resolve => setTimeout(resolve, 5));
   }
