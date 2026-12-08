@@ -2,7 +2,7 @@ import type { PreparedPaper } from "./paper-preparation.ts";
 import type { ScanOutput } from "./exam.ts";
 import { identityText, ocrText, parseGlmDocument, parseGlmScores, totalText } from "./glm-ocr.ts";
 import { normalizePaper, parseScore, sumScores } from "./reader-contract.ts";
-import { recoverFastOverflow } from "./score-refinement.ts";
+import { recoverFastOverflow, refineConfusableScores } from "./score-refinement.ts";
 
 type NativeRead = (image: string, prompt: "Text Recognition:" | "Table Recognition:", maxTokens?: number) => Promise<string>;
 
@@ -132,6 +132,20 @@ export async function readFastPaper(paper: PreparedPaper, count: number, read: N
     if (/\d/.test(value) && value.length <= 20) numbers.scores[i] = value;
     uncertain.add(`s${i + 1}`);
   }
+  // Each score cell is also read on its own: the table read confuses similar
+  // handwritten digits (17→12, 13→18, 14→16) that the isolated crops show.
+  // A cell read takes well under a second; the recovery budget still bounds it.
+  let digitCheck: Awaited<ReturnType<typeof refineConfusableScores>> | undefined;
+  if (!overflow && paper.scoreCells?.length === count) {
+    digitCheck = await refineConfusableScores(numbers.scores, paper.scoreCells, async image => {
+      try { return ocrText(await recoveryRead(image, "Text Recognition:", 24)).replace(/^Puan\s*[:：]?\s*/iu, "").trim(); }
+      catch { signal.throwIfAborted(); return ""; }
+    });
+    numbers.scores = digitCheck.scores;
+    for (const [key, values] of Object.entries(digitCheck.alternatives))
+      alternatives[key] = [...new Set([...values, ...(alternatives[key] || [])])];
+    digitCheck.reviewFields.forEach(field => uncertain.add(field));
+  }
   if (!numbers.writtenTotal && paper.scoreTextImage && !followupFromTable) {
     const document=parseGlmDocument(await recover(paper.scoreTextImage,Math.max(450,count*32+240)),count);
     if(document.writtenTotal) {
@@ -151,5 +165,6 @@ export async function readFastPaper(paper: PreparedPaper, count: number, read: N
     uncertainFields: [...uncertain] }, count, false);
   return { ...output, alternatives, readingStrategy: "mixed", warnings: [...(output.warnings || []),
     ...(overflow?.warnings || []),
+    ...(digitCheck?.warnings || []),
     ...(!identity ? ["Ek kimlik okuyucu tamamlanamadı; mevcut değerler korundu. İsim ve numarayı fotoğrafla kontrol edin."] : [])] };
 }

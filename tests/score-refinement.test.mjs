@@ -89,7 +89,7 @@ test("confusable digits are checked with literal evidence even below 100 and wit
   assert.deepEqual(first, ["13", "1", "7", "8", "9"]);
   assert.deepEqual(result.reviewFields, ["s1", "s2", "s3"]);
   assert.deepEqual(result.alternatives.s1, ["13", "17"]);
-  assert.equal(requests.length, 6, "8 and 9 do not need this digit check");
+  assert.equal(requests.length, 10, "every score is checked, 8 and 9 included");
 });
 
 test("digit corrections require independent visual support; unavailable and conflicting checks preserve originals", async () => {
@@ -108,10 +108,10 @@ test("digit corrections require independent visual support; unavailable and conf
   await assert.rejects(refineConfusableScores(["2"], cells(1), async () => { throw new Error("cancelled"); }), /cancelled/);
 });
 
-test("digit checks stay bounded on large forms and skip invalid or missing geometry", async () => {
+test("digit checks read each cell's two crops once on large forms and skip invalid or missing geometry", async () => {
   let calls = 0;
   const result = await refineConfusableScores(Array(30).fill("1"), cells(30), async () => { calls++; return "1"; });
-  assert.equal(calls, 12);
+  assert.equal(calls, 60);
   assert.equal(result.scores.length, 30);
   await refineConfusableScores(["1"], undefined, async () => assert.fail("no geometry"));
   await refineConfusableScores(["", "1/2"], cells(2), async () => assert.fail("invalid score"));
@@ -160,14 +160,35 @@ test("unequal scores and dynamic question counts use visual evidence without ass
   }
 });
 
-test("a complete independent row check skips matching cell requests but disagreements retain visual verification", async () => {
-  const first = ["13", "1", "7", "8", "9"];
-  const agreed = await refineConfusableScores(first, cells(5), async () => assert.fail("matching row needs no per-cell request"), [...first]);
-  assert.deepEqual(agreed.scores, first);
-  const calls = [];
-  const result = await refineConfusableScores(first, cells(5), async image => { calls.push(image); return "17"; }, ["17", "1", "7", "8", "9"]);
-  assert.deepEqual(result.scores, ["17", "1", "7", "8", "9"]);
-  assert.deepEqual(calls, ["cell-0", "padded-0"]);
-  const unsupported = await refineConfusableScores(first, cells(5), async image => image.startsWith("cell") ? "17" : "13", ["17", "1", "7", "8", "9"]);
-  assert.deepEqual(unsupported.scores, first, "row disagreement alone must not rewrite a grade");
+test("a misread score and a misread Not that agree are still checked cell by cell (13→18 with 73→78)", async () => {
+  // Real paper: the table read S4 as 18 and Not as 78, so the sum matched.
+  // Both cell crops showed 13.
+  const first = ["15", "5", "20", "18", "20"];
+  const result = await refineConfusableScores(first, cells(5), async image =>
+    image.endsWith("-3") ? "13" : first[Number(image.split("-")[1])]);
+  assert.deepEqual(result.scores, ["15", "5", "20", "13", "20"]);
+  assert.deepEqual(result.alternatives.s4, ["18", "13"]);
+  assert.deepEqual(result.reviewFields, ["s4"]);
+});
+
+test("4/6 and other similar-digit pairs are corrected only by two agreeing cell crops", async () => {
+  for (const [read, shown] of [["16", "14"], ["14", "16"], ["12", "17"], ["4", "1"], ["18", "13"], ["75", "78"], ["9", "8"]]) {
+    const fixed = await refineConfusableScores([read], cells(1), async () => shown);
+    assert.deepEqual(fixed.scores, [shown], `${read}→${shown}`);
+    assert.deepEqual(fixed.reviewFields, ["s1"]);
+    const split = await refineConfusableScores([read], cells(1), async image => image.startsWith("cell") ? shown : read);
+    assert.deepEqual(split.scores, [read], "one crop alone never rewrites a grade");
+    assert.deepEqual(split.alternatives.s1, [read, shown]);
+  }
+});
+
+test("formatting noise in a cell crop is not a different digit, and decimal grades are never rewritten", async () => {
+  for (const noise of ["13.", "13-", "", "1.3", "n"]) {
+    const result = await refineConfusableScores(["13"], cells(1), async () => noise);
+    assert.deepEqual(result.scores, ["13"]);
+    assert.deepEqual(result.reviewFields, [], `"${noise}" needs no review`);
+  }
+  const decimal = await refineConfusableScores(["4,5"], cells(1), async () => "45");
+  assert.deepEqual(decimal.scores, ["4,5"]);
+  assert.deepEqual(decimal.reviewFields, ["s1"]);
 });

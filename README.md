@@ -114,6 +114,8 @@ Formun ve puan tablosunun sayfadaki yeri kâğıttan kâğıda ve şablondan şa
 
 PDF sayfalarında puan tablosu büyük boyutta, tablo olarak okunur. Önce renkli görüntü kullanılır. Açık kırmızı/pembe kalemle yazılmış ve bu görüntüde görünmeyen hücreler, mürekkebi koyulaştırılmış ikinci görüntüden doldurulur; renkli görüntüde okunan değerler değiştirilmez. Çizgiyi biraz taşan rakamlar da okunur: puan tablosu alt çizginin altından pay bırakılarak, yazılı not ise Not satırının altına uzanan bir bantta okunur. Aynı notun iki kez yazılması (`98 98`) tek değer sayılır.
 
+Her puan hücresi tablo okumasından sonra kendi başına, iki ayrı kırpımla (normal ve beyaz kenarlı 2x) yeniden okunur. Benzer el yazısı rakamlar (4/6, 2/7, 1/7, 3/8, 1/4, 8/5) böyle yakalanır. Toplam tutsa bile kontrol yapılır, çünkü yanlış okunan bir puanla yanlış okunan Not birbirini tutabilir (13→18 ile 73→78). Değer yalnızca iki kırpım aynı başka tam sayıyı gösterirse değişir; tek kırpım farklı okursa ilk değer kalır, alan sarı işaretlenir ve okumalar alternatiflerde görünür. Tüm satırın yeniden okunması tablonun hatasını tekrarladığı için kanıt sayılmaz.
+
 Numara sabit 11 haneye zorlanmaz. Puanlar toplamdan türetilmez, yazılı toplam hesaplanan toplamla değiştirilmez; sabit rakam değiştirme veya eşit soru puanı varsayımı yoktur. Toplam uyuşmazlığı kontrolü tetikler; görsel kanıtın yerini tutmaz. Çözülemeyen 100 puan aşımı ve mükerrer numaralar satır onayını engeller.
 
 Süreler modelin bellekte olmasına, GPU/CPU dağılımına, soru sayısına, fotoğrafa ve ek kontrollere bağlıdır. Model hazırlığı, aktarım ve FIFO beklemesi tanıma süresinden ayrıdır. Modeller son kullanımdan sonra 30 dakika bellekte tutulabilir.

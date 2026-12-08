@@ -35,34 +35,45 @@ export async function recoverFastOverflow(first: string[], paper: PreparedPaper,
   return result;
 }
 
-/** Check common digit confusions even when the total looks plausible. */
+/** A whole-number score as one isolated cell shows it; a stray trailing dot is not a decimal. */
+function cellDigits(value: string) {
+  const digits = value.trim().replace(/[.\-–]+$/u, "");
+  return /^\d{1,3}$/.test(digits) && Number(digits) <= 100 ? String(Number(digits)) : null;
+}
+
+/**
+ * Check every score for digit confusions (1/7, 4/6, 3/8, 2/7, 1/4, 8/5 ...),
+ * even when the total looks plausible: a misread score and a misread Not can
+ * agree with each other (13→18 with 73→78). A whole-row reread shares the
+ * table's errors, so only the cell's own two crops count as evidence.
+ */
 export async function refineConfusableScores(
   first: string[],
   cells: PreparedPaper["scoreCells"],
   read: (image: string) => Promise<string>,
-  rowReadings?: string[],
 ) {
   const scores = [...first], alternatives: Record<string, string[]> = {};
   const reviewFields: string[] = [], warnings: string[] = [];
   if (cells?.length !== first.length) return { scores, alternatives, reviewFields, warnings };
-  // Bound extra work for large forms. The complete table remains the primary
-  // transcription; arithmetic and expected answers are never sent to readers.
-  const targets = first.flatMap((value, index) => parseScore(value) !== null && (rowReadings ? parseScore(rowReadings[index]) !== parseScore(value) : /[1237]/.test(value)) ? [index] : []).slice(0, 6);
+  // Every populated cell is checked; a cell read is short (one or two
+  // digits). The complete table remains the primary transcription;
+  // arithmetic and expected answers are never sent to readers.
+  const targets = first.flatMap((value, index) => parseScore(value) !== null ? [index] : []);
   for (const index of targets) {
-    const detail = await read(cells[index].color);
-    const padded = await read(cells[index].padded);
-    const values = [first[index], detail, padded];
+    const views = [...new Set([cells[index].color, cells[index].padded])];
+    const reads: string[] = [];
+    for (const view of views) reads.push(await read(view));
     const original = parseScore(first[index]);
-    if ([detail, padded].every(value => parseScore(value) === original)) continue;
-    const detailScore = parseScore(detail);
-    const agrees = cells[index].color !== cells[index].padded && detailScore !== null
-      && detailScore !== original && detailScore === parseScore(padded);
-    // Formatting failures with no different numeric reading need no new alert.
-    if (!values.some(value => parseScore(value) !== null && parseScore(value) !== original)) continue;
+    const evidence = reads.map(cellDigits);
+    // Formatting noise ("13.", "1.5", blank) is not a different digit.
+    if (!evidence.some(value => value !== null && Number(value) !== original)) continue;
     const key = `s${index + 1}`;
-    alternatives[key] = [...new Set(values.filter(Boolean))];
+    alternatives[key] = [...new Set([first[index], ...reads].filter(Boolean))];
     reviewFields.push(key);
-    if (agrees) scores[index] = detail;
+    // Two separately framed crops must show the same other whole number.
+    // A decimal first reading is never rewritten from whole-number crops.
+    if (views.length === 2 && cellDigits(first[index]) !== null && evidence[0] !== null
+      && evidence[0] === evidence[1] && Number(evidence[0]) !== original) scores[index] = evidence[0];
   }
   // Literal evidence may still contradict the exam maximum. Preserve it for
   // review instead of accepting a new impossible total or repairing arithmetic.

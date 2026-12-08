@@ -280,7 +280,7 @@ test("missing template regions are rejected before OCR", async () => {
 });
 
 
-test("batch score-row checks accept exact numeric columns only and otherwise retain cell checks", async () => {
+test("every score keeps its cell checks even when a batch score row agrees with the table", async () => {
   for (const rowText of ["10 10 10 10 10", "10 10 10 10", "10 10 ten 10 10"]) {
     const paper = { image: "full", regions: { scores: "scores", course: "course", student: "student" },
       identity: { fullNameZoom: "name", fullNameLabelled: "name-labelled", studentNumberZoom: "number", studentNumberLabelled: "number-labelled" },
@@ -296,7 +296,9 @@ test("batch score-row checks accept exact numeric columns only and otherwise ret
       return "BILM374-2022-YAPAY ZEKA";
     });
     assert.deepEqual(out.scores, Array(5).fill("10"));
-    assert.equal(requests.filter(image => /^(cell|padded)-/.test(image)).length, rowText === "10 10 10 10 10" ? 0 : 10);
+    // A whole-row reread repeats the table's own digit errors (13→18 read
+    // as 18 by both), so its agreement never replaces the cell crops.
+    assert.equal(requests.filter(image => /^(cell|padded)-/.test(image)).length, 10);
   }
 });
 

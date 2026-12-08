@@ -281,8 +281,6 @@ export async function readGlmRegions(
       alternatives[key] = [...new Set(candidates.filter(Boolean))];
     }
   }
-  const consistentTotal = parseScore(numbers.writtenTotal) !== null
-    && sumScores(numbers.scores) === parseScore(numbers.writtenTotal);
   const refineScores = (sumScores(numbers.scores) ?? 0) > 100 ? refineExcessScores : refineConfusableScores;
   const scoreCheck = detailed
     ? await refineScores(numbers.scores, paper.scoreCells,
@@ -292,7 +290,7 @@ export async function readGlmRegions(
         if (error && typeof error === "object" && "status" in error && error.status === 502) return "";
         throw error;
       }
-    }, consistentTotal ? rowReadings : undefined)
+    })
     : { scores: numbers.scores, alternatives: {}, reviewFields: [], warnings: [] };
   numbers.scores = scoreCheck.scores;
   Object.assign(alternatives, scoreCheck.alternatives);
