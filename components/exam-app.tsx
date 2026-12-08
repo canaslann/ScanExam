@@ -18,7 +18,7 @@ import { exportExamWorkbook, MAX_PCS_PER_QUESTION, MAX_QUESTIONS, parsePcSet, pc
 
 /** "PÇ1+PÇ3" is entered and shown as "1, 3" beside the PÇ prefix. */
 const pcLabel = (set: string) => pcCodes(set).map(code => code.slice(2)).join(", ");
-import { sumScores, type CheckMode } from "@/lib/reader-contract";
+import { parseScore, sumScores, type CheckMode } from "@/lib/reader-contract";
 import { approvalIssue, cellKeys, cellState, cellValue, editCell, exportIssues, MAX_PENDING, metadataSignature, metadataWarnings, rowSignature, sessionExam, type CellKey, type ScanRow, type ScanSession } from "@/lib/scan-session";
 import { sharedPhoto } from "@/lib/shared-client";
 import { useSharedScan } from "@/hooks/use-shared-scan";
@@ -561,28 +561,31 @@ export function ExamApp() {
             {excessiveRows.length > 0 && <div role="alert" className="border-b border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-text">
               {excessiveRows.join(", ")}. satırda puan toplamı 100’ü aşıyor. Bu sonuç onaylanamaz; şüpheli puanları kaynak kâğıtla kontrol edin. Puanlar 100’e kırpılmaz veya toplamdan türetilmez.
             </div>}
-            <Table>
+            <Table className="results-table">
               <TableHeader>
                 <TableRow className="bg-muted">
-                  <TableHead>Durum</TableHead>
-                  <TableHead>Öğrenci no</TableHead>
-                  <TableHead>Ad soyad</TableHead>
-                  {session.pcMap.map((pc, i) => (
-                    <TableHead key={i}>
-                      S{i + 1}
-                      <span className="block text-xs text-muted-foreground">{pc}</span>
-                    </TableHead>
-                  ))}
-                  <TableHead>Yazılı toplam</TableHead>
-                  <TableHead>Hesaplanan</TableHead>
-                  <TableHead>İşlem</TableHead>
+                  <TableHead className="w-28">Durum</TableHead>
+                  <TableHead className="w-56">Öğrenci</TableHead>
+                  <TableHead className="score-column">
+                    {/* Same grid as the rows, so each label sits above its column even when the scores wrap. */}
+                    <div className="score-grid" role="presentation">
+                      {session.pcMap.map((pc, i) => (
+                        <span key={i} className="score-head" title={`S${i + 1}: ${pc || "PÇ yok"}`}>
+                          <b>S{i + 1}</b>
+                          <small>{pc ? `PÇ${pcLabel(pc).replaceAll(", ", ",")}` : "—"}</small>
+                        </span>
+                      ))}
+                    </div>
+                  </TableHead>
+                  <TableHead className="w-28">Toplam</TableHead>
+                  <TableHead className="w-24">İşlem</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {!session.rows.length && (
                   <TableRow>
                     <TableCell
-                      colSpan={session.pcMap.length + 6}
+                      colSpan={5}
                       className="empty-results text-center text-muted-foreground"
                     >
                       <div className="empty-results-icon"><FileSpreadsheet className="size-6" /></div>
@@ -593,7 +596,7 @@ export function ExamApp() {
                 )}
                 {session.rows.map((row, index) => (
                   <TableRow key={row.id}>
-                    <TableCell className="max-w-40 whitespace-normal text-xs">
+                    <TableCell className="max-w-28 align-top whitespace-normal text-xs">
                       <p className="font-medium">
                         {index + 1}.{" "}
                         {row.status === "queued"
@@ -623,9 +626,10 @@ export function ExamApp() {
                         PDF · Sayfa {row.pdfPage.page}/{row.pdfPage.pageCount}
                       </p>}
                     </TableCell>
-                    {cellKeys(session.pcMap.length).map((key) => (
-                      <TableCell key={key} className="p-1">
+                    {(() => {
+                      const field = (key: CellKey, dense = false) => (
                         <EditableCell
+                          dense={dense}
                           session={session}
                           row={row}
                           field={key}
@@ -636,12 +640,40 @@ export function ExamApp() {
                             ).catch(() => undefined)
                           }
                         />
-                      </TableCell>
-                    ))}
-                    <TableCell className="text-center tabular-nums">
-                      {sumScores(row.draft.scores) ?? "—"}
-                    </TableCell>
-                    <TableCell>
+                      );
+                      const computed = sumScores(row.draft.scores);
+                      const written = parseScore(row.draft.writtenTotal);
+                      const mismatch = computed !== null && written !== null && computed !== written;
+                      return <>
+                        <TableCell className="align-top p-1.5">
+                          <div className="grid gap-1">
+                            {field("fullName")}
+                            {field("studentNumber")}
+                          </div>
+                        </TableCell>
+                        <TableCell className="score-column align-top p-1.5">
+                          <div className="score-grid">
+                            {row.draft.scores.map((_, i) => (
+                              <div key={i} className="score-chip">
+                                <span aria-hidden="true">S{i + 1}{session.pcMap[i] && <small> · PÇ{pcLabel(session.pcMap[i]).replaceAll(", ", ",")}</small>}</span>
+                                {field(`s${i + 1}`, true)}
+                              </div>
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell className="align-top p-1.5">
+                          <div className="total-stack">
+                            <span>Yazılı</span>
+                            {field("writtenTotal", true)}
+                            <p data-mismatch={mismatch || undefined}
+                              title={mismatch ? "Yazılı toplam ile soru puanlarının toplamı farklı." : undefined}>
+                              Hesaplanan <b>{computed ?? "—"}</b>
+                            </p>
+                          </div>
+                        </TableCell>
+                      </>;
+                    })()}
+                    <TableCell className="align-top">
                       <div className="flex flex-wrap items-center gap-1">
                         <Button
                           size="sm"
@@ -857,6 +889,7 @@ function EditableCell({
   disabled,
   onEdit,
   compact = false,
+  dense = false,
 }: {
   session: ScanSession;
   row: ScanRow;
@@ -864,9 +897,11 @@ function EditableCell({
   disabled: boolean;
   onEdit: (value: string) => void;
   compact?: boolean;
+  /** Results-table score field: narrow and centered; color shows the state. */
+  dense?: boolean;
 }) {
   const state = cellState(session, row, field);
-  const compactNumber = compact && field !== "fullName" && field !== "studentNumber";
+  const compactNumber = (compact || dense) && field !== "fullName" && field !== "studentNumber";
   return (
     <div className="relative">
       <Input
@@ -884,7 +919,7 @@ function EditableCell({
               : "decimal"
         }
         onChange={(e) => onEdit(e.target.value)}
-        className={`review-cell ${compact ? "min-w-0" : field === "fullName" ? "min-w-48" : field === "studentNumber" ? "min-w-36" : "min-w-20"} ${field === "studentNumber" ? "font-mono" : ""} ${compactNumber ? "px-1 text-center text-base font-semibold tabular-nums" : "pr-6"} ${state.color === "yellow" ? "border-warning-border bg-warning-soft" : state.color === "green" ? "border-success-border bg-success-soft" : "bg-muted"}`}
+        className={`review-cell ${dense ? "h-8 min-w-0 px-0.5 text-center text-sm font-semibold tabular-nums" : compact ? "min-w-0" : field === "fullName" ? "min-w-48" : field === "studentNumber" ? "min-w-36" : "min-w-20"} ${field === "studentNumber" ? "font-mono" : ""} ${dense ? "" : compactNumber ? "px-1 text-center text-base font-semibold tabular-nums" : "pr-6"} ${state.color === "yellow" ? "border-warning-border bg-warning-soft" : state.color === "green" ? "border-success-border bg-success-soft" : "bg-muted"}`}
       />
       {state.color === "yellow" && !compactNumber ? (
         <AlertTriangle

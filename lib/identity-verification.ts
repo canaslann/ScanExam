@@ -72,7 +72,7 @@ async function prepareCrop(encoded: string, [width, height]: readonly [number, n
 export async function verifyIdentity(
   output: ScanOutput,
   identity: IdentityImages,
-  read: (image: string, signal: AbortSignal) => Promise<string>,
+  read: (image: string, signal: AbortSignal, field: "fullName" | "studentNumber") => Promise<string>,
   signal: AbortSignal,
   pdf = false,
   nameSignal = signal,
@@ -101,7 +101,7 @@ export async function verifyIdentity(
           .extend({ top: 16, bottom: 16, left: 20, right: 20, background: "white" })
           .png().toBuffer()).toString("base64");
         fieldSignal.throwIfAborted();
-        const raw = await read(image, fieldSignal);
+        const raw = await read(image, fieldSignal, field);
         fieldSignal.throwIfAborted();
         values.push(identityText(raw, field));
       } catch {

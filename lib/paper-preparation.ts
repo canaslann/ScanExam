@@ -1,6 +1,9 @@
 import sharp from "sharp";
 import { rectifyExamForm, focusNumericCell } from "./document-geometry.ts";
-import { detectPaperLayout, type PaperRegions } from "./paper-regions.ts";
+import { detectPaperLayout, type CropBox, type PaperRegions } from "./paper-regions.ts";
+
+/** Share of a number row kept below its lower rule for overflowing digits. */
+export const NUMBER_OVERFLOW = 0.4;
 
 export type IdentityImages = Record<"fullName" | "studentNumber" | "combined" | "fullNameZoom" | "studentNumberZoom" | "fullNamePadded" | "studentNumberPadded" | "fullNameLabelled" | "studentNumberLabelled", string>;
 
@@ -127,14 +130,22 @@ export async function prepareServerPaper(bytes: Uint8Array, questionCount: numbe
     layout.regions.scores.height + Math.ceil(layout.writtenTotal.height * 0.6)) } : layout.regions.scores;
   const regions = { scores: await crop(scoresBox) };
   const identity = {} as NonNullable<PreparedPaper["identity"]>;
-  for (const key of ["fullName", "studentNumber", "combined", "fullNameLabelled", "studentNumberLabelled"] as const) identity[key] = await crop(layout.identity[key]);
+  // Students write the number on the cell's lower rule and often past it;
+  // a crop that stops at the rule halves the digits ("2" reads as "7").
+  // Keep part of the blank row below so overflowing strokes stay whole.
+  const below = (box: CropBox, share: number) => ({ ...box,
+    height: Math.min(Math.floor(height / scale) - box.top, box.height + Math.round(layout.identity.studentNumber.height * share)) });
+  const identityBoxes = { ...layout.identity,
+    studentNumber: below(layout.identity.studentNumber, NUMBER_OVERFLOW),
+    studentNumberLabelled: below(layout.identity.studentNumberLabelled, NUMBER_OVERFLOW) };
+  for (const key of ["fullName", "studentNumber", "combined", "fullNameLabelled", "studentNumberLabelled"] as const) identity[key] = await crop(identityBoxes[key]);
   const name = layout.identity.fullName;
   const nameMargin = Math.ceil(name.height * 0.35);
   const nameTop = Math.max(0, name.top - nameMargin);
   const nameRowContext = await crop({ left: name.left, width: name.width, top: nameTop,
     height: Math.min(Math.floor(height / scale), name.top + name.height + nameMargin) - nameTop });
   identity.fullNameZoom = fast ? identity.fullName : await crop(layout.identity.fullName, 2);
-  identity.studentNumberZoom = fast ? identity.studentNumber : await crop(layout.identity.studentNumber, 2);
+  identity.studentNumberZoom = fast ? identity.studentNumber : await crop(identityBoxes.studentNumber, 2);
   for (const key of ["fullName", "studentNumber"] as const)
     identity[`${key}Padded`] = fast ? identity[`${key}Zoom`] : (await sharp(Buffer.from(identity[`${key}Zoom`], "base64"))
       .extend({ top: 24, bottom: 24, left: 24, right: 24, background: "white" }).jpeg({ quality: 94 }).toBuffer()).toString("base64");
@@ -222,7 +233,9 @@ export async function prepareServerPaper(bytes: Uint8Array, questionCount: numbe
   const [fastScoresImage, inkScoresImage, identityImage, numericCheckImage] = await Promise.all([
     stack([regions.scores], scoreWidth),
     pdfGrades ? stack([pdfGrades.table], scoreWidth) : undefined,
-    stack([identity.fullNameLabelled, identity.studentNumberLabelled], 512),
+    // The combined name+number view keeps the ruled cell: its size changes how
+    // the model reads the name. Number-only views carry the overflow margin.
+    stack([identity.fullNameLabelled, await crop(layout.identity.studentNumberLabelled)], 512),
     stack([identity.studentNumberLabelled,totalLine], 448, [448,280]),
   ]);
   const bandTop=Math.max(layout.regions.scores.top,Math.min(...layout.scoreCells.map(c=>c.top))-3);

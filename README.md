@@ -90,7 +90,7 @@ Bu komut telefon uygulaması ve tüneli kapatır. Tekrar açıldığında HTTPS 
    - **Galeriden toplu yükle:** üst form veya tam sayfa fotoğraflarını sırayla aktarır.
 4. Kamera modlarında isim/numara ve Puan/Not satırlarının tamamını kadraja alın. Galeri tam sayfa kabul eder. Kamera görüntüsü en fazla 1600 piksel; galeri uzun kenarı en fazla 2400 piksel olarak hazırlanır.
 5. Yeşil çekim onayı görüntünün **o cihazda kalıcı aktarım kuyruğuna kaydedildiğini** belirtir. Bilgisayara aktarım ve okuma ayrı aşamalardır; sonraki kâğıda geçebilirsiniz.
-6. Sarı hücreleri kaynak görüntüyle karşılaştırın. PDF’den gelen satırda **Kontrol** düğmesi, büyütülebilen tam sayfayı dosya adı ve sayfa numarasıyla açar. Kaynak görüntüler sonuçlarla birlikte bilgisayarda saklanır.
+6. Sonuç tablosunda her satır ad-soyad ve numarayı, soru puanlarını ve toplamları gösterir. Soru sayısı arttığında puanlar yatay kaydırma yerine alt satırlara sarar; başlıktaki `S#`/PÇ etiketleri aynı ızgarada sütunların üstünde kalır. Hesaplanan toplam yazılı toplamdan farklıysa kırmızı görünür. Telefonda her öğrenci bir kart olarak listelenir. Sarı hücreleri kaynak görüntüyle karşılaştırın. PDF’den gelen satırda **Kontrol** düğmesi, büyütülebilen tam sayfayı dosya adı ve sayfa numarasıyla açar. Kaynak görüntüler sonuçlarla birlikte bilgisayarda saklanır.
 7. **Excel'i indir** o andaki tabloyu alır. Eksik, hatalı veya onaylanmamış kayıtlar indirmeyi engellemez. Eksik puanlar boş, geçersiz metinler metin olarak korunur; numaraların baştaki sıfırları kaybolmaz. Soru başlıkları eşleşmeyi gösterir (ör. `S3 (PÇ1+PÇ3)`). Birden fazla PÇ ile ilişkili sorunun puanı, ilişkili her PÇ toplamına tam olarak eklenir.
 
 Aynı bilgisayara bağlı cihazlar ortak tabloyu görür. Sunucu fotoğrafları FIFO sırasıyla okur; bilgisayara aktarılmış işler telefon kapansa da sürer. Model sonucu, okuma sırasında elle yapılan dolu hücre düzeltmelerini ezmez. Tamamlanmış kayıtlarda **Yeniden oku** aynı fotoğrafı yeniden sıraya alır.
@@ -99,7 +99,12 @@ Aynı bilgisayara bağlı cihazlar ortak tabloyu görür. Sunucu fotoğrafları 
 
 ## GLM-OCR okuma modları
 
-Form alanları bulunduğunda GLM-OCR, ad-soyad ve öğrenci numarasını renkli yakın kırpım ve kontrastı artırılmış etiketli kırpımdan kontrol eder. İki kırpım aynı okumayı desteklediğinde küçük düzeltmeler uygulanabilir. Uyuşmazlıklarda ilk değer korunur ve alternatifler inceleme ekranında gösterilir.
+Form alanları bulunduğunda GLM-OCR, ad-soyad ve öğrenci numarasını renkli yakın kırpım ve kontrastı artırılmış etiketli kırpımdan kontrol eder. Numara satırı, çizginin altına taşan rakamlar kesilmesin diye alt çizginin biraz altına kadar kırpılır. Okuma sonunda hücrelerin bütün görünümleri birlikte değerlendirilir:
+
+- **Numara:** en sık okunan uzunluktaki okumalar arasında her hane için çoğunluk alınır. Eşitlikte önceki karar korunur.
+- **Ad-soyad:** kelime kelime oylanır. Rakam içeren bir okuma (ör. Z'nin `7` okunması: `BA7NA`) o harf için joker sayılır; tek başına ismi sildirmez. Windows Türkçe yazım denetleyicisi, görünümlerin çoğunun bir harf uzağında kalan bilinen kelimeyi önerebilir (`Beyram`/`Bgyram` → `Bayram`, `Metrn` → `Metin`, `TBRAHIM` → `İBRAHİM`). Sözlükte olmayan ama her görünümde aynı okunan soyadı (ör. `Teski`) korunur.
+
+Seçilen değer önceki okumadan farklıysa önceki okuma alternatiflerde kalır ve alan kontrol için sarı işaretlenir. Görünümler tam uyuşmadığında da alan sarı kalır.
 
 **Tek · hızlı**, puan tablosunu ve kimlik satırlarını GLM-OCR ile okur. **Çift · karşılaştırmalı**, ayrı hücre görünümlerini kontrol eder ve ilk okuma 9 saniyenin altında tamamlanırsa ikinci okuma başlatır. Model hazırlığı en fazla 180 saniye, görüntü hazırlığı ve okuma birlikte en fazla 120 saniye sürer. Hızlı modda isteğe bağlı kontroller 20 saniyelik hedef süreye göre sınırlandırılır.
 
@@ -141,7 +146,7 @@ Modeller zaten kuruluysa tekrar indirilmez. Geliştirme için `npm run dev`; ür
 |---|---|
 | `node` / `npm` bulunamıyor | Node.js 24 kurun, PowerShell'i yeniden açın; `node --version` ve `npm --version` çalıştırın. |
 | Okuma modeli kurulu değil | `npm run reader:setup` çalıştırın. |
-| İsim veya numara eksik | Kaynak fotoğrafı kontrol edin veya kâğıdı çift okuma moduyla yeniden tarayın. |
+| İsim veya numara eksik ya da yanlış | Kaynak fotoğrafı kontrol edin; okunan diğer değerler hücrenin alternatiflerindedir. Belirsiz el yazısında (ör. `7`/`2`, `9`/`3`) model hata yapabilir. Kesin numara/isim için Excel öğrenci listesini yükleyin; okumalar listedeki öğrencilerle eşleştirilir. |
 | Motor bulunamadı / bağlantı kurulamadı | Kurulumu tamamlayıp uygulamayı yeniden açın; `work/reader/service.log` dosyasını inceleyin. Varsayılan motor adresi `http://127.0.0.1:11435`. |
 | İlk okuma yavaş | İlk model yüklemesini ve CPU/RAM paylaşımını hesaba katın. |
 | "Şablon algılanamadı" | Soru sayısının kâğıttaki soru sütunu sayısıyla aynı olduğunu ve puan tablosunun tüm çizgileriyle görüntüde bulunduğunu kontrol edin. |
@@ -171,7 +176,7 @@ npm run lint
 npm run build
 ```
 
-Testler dinamik soru/PÇ şeması ve geometrisi, GLM-OCR karşılaştırmaları, literal sıfırlar/boşlar/toplamlar, Excel, kalıcı ortak kuyruk, öğretmen düzenlemeleri, iptal ve telefon parola/kaynak denetimlerini kapsar. 1, 3, 7, 12 ve 30 soru geometrisi, farklı konumlardaki puan tabloları, çoklu PÇ eşleşmeleri ve PÇ toplamları test edilir; farklı soru sayılı gerçek fotoğraflar ayrıca sahada denenmelidir.
+Testler dinamik soru/PÇ şeması ve geometrisi, GLM-OCR karşılaştırmaları, literal sıfırlar/boşlar/toplamlar, Excel, kalıcı ortak kuyruk, öğretmen düzenlemeleri, iptal ve telefon parola/kaynak denetimlerini kapsar. 1, 3, 7, 12 ve 30 soru geometrisi, farklı konumlardaki puan tabloları, çoklu PÇ eşleşmeleri, PÇ toplamları ve ad-soyad/numara okumalarının oylanması test edilir; farklı soru sayılı gerçek fotoğraflar ayrıca sahada denenmelidir.
 
 Yerel benchmark araçları: [reader/benchmark/README.md](reader/benchmark/README.md). Gerçek fotoğrafları, öğrenci numaralarını veya beklenen cevapları kaynak koda eklemeyin. Yerel etiket/raporları `work/benchmark/` altında tutun.
 

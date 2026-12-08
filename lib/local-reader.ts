@@ -15,9 +15,10 @@ import { needsNameRefinement, refineNameReadings } from "./name-refinement.ts";
 import { readFastPaper } from "./fast-paper-reader.ts";
 import { readFastIdentity } from "./fast-identity.ts";
 import { verifyIdentity } from "./identity-verification.ts";
-import { HANDWRITTEN_NAME_PROMPT, verifyAlignedSurname, verifyNameWords, verifyUnresolvedSurname } from "./pdf-name-verification.ts";
+import { HANDWRITTEN_NAME_PROMPT, turkishSpellings, verifyAlignedSurname, verifyNameWords, verifyUnresolvedSurname } from "./pdf-name-verification.ts";
 import { recoverNameFromDate } from "./name-date-recovery.ts";
 import { restoreNameMarks } from "./turkish-name-marks.ts";
+import { settleIdentity, type IdentityReads } from "./identity-consensus.ts";
 import { checkPdfName, checkPdfNumbers } from "./pdf-detail-reader.ts";
 import { GLM_MODEL } from "./reader-choice.ts";
 
@@ -204,9 +205,28 @@ export async function readLocalPaper(
       signal,
       AbortSignal.timeout(Math.max(1, remaining)),
     ]);
+    // Record every view of the identity cells for the final consensus.
+    const identityReads: IdentityReads = { names: [], numbers: [] };
+    const identityViews = new Map<string, "name" | "number" | "both">();
+    for (const view of [paper.identity?.fullName, paper.identity?.fullNameZoom, paper.identity?.fullNameLabelled,
+      paper.identity?.fullNamePadded, paper.nameRowContext, paper.pdfDetail?.name]) if (view) identityViews.set(view, "name");
+    for (const view of [paper.identity?.studentNumber, paper.identity?.studentNumberZoom, paper.identity?.studentNumberLabelled,
+      paper.identity?.studentNumberPadded, paper.numericCheckImage]) if (view) identityViews.set(view, "number");
+    if (paper.identityImage) identityViews.set(paper.identityImage, "both");
+    const record = (kind: "name" | "number" | "both" | undefined, text: string) => {
+      if (kind === "name" || kind === "both") identityReads.names.push(text);
+      if (kind === "number" || kind === "both") identityReads.numbers.push(text);
+      return text;
+    };
     const nativeRead = async (part: string, prompt: "Text Recognition:" | "Table Recognition:" | typeof HANDWRITTEN_NAME_PROMPT, maxTokens?: number, requestSignal = bounded) => {
+      const view = identityViews.get(part);
+      return record(view, await sendRead(paper.nativeImages?.get(part) ?? part, prompt, maxTokens, requestSignal));
+    };
+    const nameRead = async (part: string, prompt: "Text Recognition:" | typeof HANDWRITTEN_NAME_PROMPT, maxTokens?: number, requestSignal = bounded) =>
+      identityViews.has(part) ? nativeRead(part, prompt, maxTokens, requestSignal)
+        : record("name", await nativeRead(part, prompt, maxTokens, requestSignal));
+    async function sendRead(part: string, prompt: "Text Recognition:" | "Table Recognition:" | typeof HANDWRITTEN_NAME_PROMPT, maxTokens: number | undefined, requestSignal: AbortSignal) {
       let response: Response;
-      part = paper.nativeImages?.get(part) ?? part;
       try {
         requestSignal.throwIfAborted();
         response = await fetch(`${serviceUrl()}/api/generate`, { method: "POST", signal: requestSignal,
@@ -228,7 +248,7 @@ export async function readLocalPaper(
       if (!result.done || result.done_reason === "length" || typeof result.response !== "string")
         throw new ReaderError("GLM okuması tamamlanamadı; kısmi sonuç kaydedilmedi.", 502);
       return result.response;
-    };
+    }
     const read = async (): Promise<ScanOutput> => {
       const readText = (part: string, tokens: number) => nativeRead(part, "Text Recognition:", tokens);
       if (checkMode === "single" && paper.fastScoresImage && paper.identityImage) {
@@ -307,17 +327,20 @@ export async function readLocalPaper(
       const verificationSignal = AbortSignal.any([bounded, AbortSignal.timeout(Math.max(1, identityVerificationMs))]);
       // A slow score table must not consume the entire time for checking names.
       const nameSignal = AbortSignal.any([bounded, AbortSignal.timeout(Math.max(8000, identityVerificationMs))]);
+      // Two more number views are worth a few seconds: the final vote needs them.
+      const numberSignal = AbortSignal.any([bounded, AbortSignal.timeout(Math.max(5000, identityVerificationMs))]);
       const primaryName = result.fullName;
       result = await verifyIdentity(result, paper.identity,
-        (image, fieldSignal) => nativeRead(image, "Text Recognition:", 64, fieldSignal),
-        verificationSignal, !!paper.pdfGrades, nameSignal);
+        async (image, fieldSignal, field) => record(identityViews.has(image) ? undefined : field === "fullName" ? "name" : "number",
+          await nativeRead(image, "Text Recognition:", 64, fieldSignal)),
+        numberSignal, !!paper.pdfGrades, nameSignal);
       const initialName = result.fullName;
       if (paper.nameRowContext) result = await verifyAlignedSurname(result, paper,
-        (image, prompt) => nativeRead(image, prompt, 64, nameSignal), nameSignal);
+        (image, prompt) => nameRead(image, prompt, 64, nameSignal), nameSignal);
       if (result.fullName === initialName) result = await verifyUnresolvedSurname(result, paper, verificationSignal);
       if (result.fullName === initialName && initialName === primaryName && !bounded.aborted) {
         const wordSignal = AbortSignal.any([bounded, AbortSignal.timeout(8000)]);
-        result = await verifyNameWords(result, paper, (image, prompt) => nativeRead(image, prompt, 64, wordSignal), wordSignal);
+        result = await verifyNameWords(result, paper, (image, prompt) => nameRead(image, prompt, 64, wordSignal), wordSignal);
       }
     }
     const nameRecoverySignal = AbortSignal.any([bounded, AbortSignal.timeout(8000)]);
@@ -326,10 +349,14 @@ export async function readLocalPaper(
     if (paper.pdfDetail && !bounded.aborted) {
       for (const check of [checkPdfNumbers, checkPdfName]) {
         const deadline = AbortSignal.any([bounded, AbortSignal.timeout(10000)]);
-        result = await check(result, paper, (image, prompt, tokens) => nativeRead(image,prompt,tokens,deadline), deadline)
+        const read = check === checkPdfName ? nameRead : nativeRead;
+        result = await check(result, paper, (image, prompt, tokens) => read(image,prompt,tokens,deadline), deadline)
           .catch(() => result);
       }
     }
+    // Each check above sees a few views; settle on what most views of the cells show.
+    const settleSignal = AbortSignal.any([bounded, AbortSignal.timeout(5000)]);
+    result = await settleIdentity(result, identityReads, words => turkishSpellings(words, settleSignal), settleSignal);
     result = await restoreNameMarks(result, AbortSignal.any([bounded, AbortSignal.timeout(3000)]));
     signal.throwIfAborted();
     return { ...result, elapsedMs: Date.now() - processingStarted };

@@ -116,6 +116,41 @@ a:focus-visible, button:focus-visible, select:focus-visible, summary:focus-visib
 .results-card [data-slot="card-header"] { padding-bottom: 2px; }
 .results-card [data-slot="table-head"] { font-size: 11px; padding-block: 14px; }
 .results-card [data-slot="table-cell"] { font-size: 12px; }
+/* Scores wrap inside one column instead of widening the table. Every row and
+   the header share the column width, so auto-fill gives them the same tracks
+   and each S label stays above its scores on every wrapped line. */
+.results-table { min-width: 640px; }
+.results-table .score-column { width: 100%; min-width: 11rem; padding-inline: 6px; }
+.score-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(3.1rem, 1fr)); gap: 4px; }
+.score-head { display: flex; min-width: 0; flex-direction: column; align-items: center; line-height: 1.2; }
+.score-head b { font-size: 11px; font-weight: 700; color: var(--foreground); }
+.score-head small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 500; color: var(--muted-foreground); }
+.score-chip { display: grid; min-width: 0; gap: 1px; }
+.score-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 9px; line-height: 1; color: var(--muted-foreground); }
+.score-chip > span small { display: none; font-size: inherit; }
+.total-stack { display: grid; gap: 2px; min-width: 5.5rem; }
+.total-stack > span { font-size: 9px; line-height: 1; color: var(--muted-foreground); }
+.total-stack p { font-size: 10.5px; color: var(--muted-foreground); white-space: nowrap; }
+.total-stack p b { font-size: 12px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.total-stack p[data-mismatch] b { color: var(--danger-text); }
+/* On phones each student becomes a card; the score labels travel with the fields. */
+@media (max-width: 767px) {
+  .results-table { min-width: 0; }
+  .results-table, .results-table tbody { display: block; }
+  .results-table thead { display: none; }
+  .results-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "status actions" "student student" "scores scores" "total total"; gap: 8px; padding: 12px; }
+  .results-table tbody td { display: block; max-width: none; padding: 0 !important; }
+  .results-table tbody td:nth-child(1) { grid-area: status; }
+  .results-table tbody td:nth-child(2) { grid-area: student; }
+  .results-table tbody td:nth-child(3) { grid-area: scores; }
+  .results-table tbody td:nth-child(4) { grid-area: total; }
+  .results-table tbody td:nth-child(5) { grid-area: actions; }
+  .results-table tbody td[colspan] { grid-area: auto; grid-column: 1 / -1; }
+  .results-table .score-column { min-width: 0; }
+  .results-table .score-grid { grid-template-columns: repeat(auto-fill, minmax(3.6rem, 1fr)); }
+  .score-chip > span small { display: inline; }
+  .results-table .total-stack { grid-template-columns: auto 4.5rem auto; align-items: center; justify-content: start; column-gap: 8px; }
+}
 .empty-results { padding: 30px 20px !important; }
 .empty-results-icon { display: grid; place-items: center; width: 50px; height: 50px; border: 1px solid var(--border); background: var(--muted); color: var(--primary); border-radius: 15px; margin: 0 auto 12px; }
 .empty-results-link { display: inline-flex; align-items: center; gap: 5px; color: var(--primary); font-size: 11px; font-weight: 600; margin-top: 14px; }
