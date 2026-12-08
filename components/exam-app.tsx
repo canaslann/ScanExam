@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- Source photos are fetched from the local computer, never an image optimizer. */
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowDown, ArrowUpRight, CheckCircle2, CircleDot, FileSpreadsheet, Layers3, LoaderCircle, PencilLine, Plus, ScanLine, ShieldCheck, Trash2, Upload, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUpRight, CheckCircle2, CircleDot, FileSpreadsheet, FileText, Layers3, LoaderCircle, PencilLine, Plus, ScanLine, ShieldCheck, Trash2, Upload, ZoomIn, ZoomOut } from "lucide-react";
 import { useTheme } from "next-themes";
 import { ThemeControls } from "@/components/theme-controls";
 import { Toaster, toast } from "sonner";
@@ -14,18 +14,22 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { prepareCaptureImage } from "@/lib/capture-image";
 import { LiveCamera } from "@/components/live-camera";
 import { RapidCamera } from "@/components/rapid-camera";
-import { exportExamWorkbook, MAX_QUESTIONS, validPcCode, validQuestionCount, type PcCode } from "@/lib/exam";
+import { exportExamWorkbook, MAX_PCS_PER_QUESTION, MAX_QUESTIONS, parsePcSet, pcCodes, validPcSet, validQuestionCount } from "@/lib/exam";
+
+/** "PÇ1+PÇ3" is entered and shown as "1, 3" beside the PÇ prefix. */
+const pcLabel = (set: string) => pcCodes(set).map(code => code.slice(2)).join(", ");
 import { sumScores, type CheckMode } from "@/lib/reader-contract";
 import { approvalIssue, cellKeys, cellState, cellValue, editCell, exportIssues, MAX_PENDING, metadataSignature, metadataWarnings, rowSignature, sessionExam, type CellKey, type ScanRow, type ScanSession } from "@/lib/scan-session";
 import { sharedPhoto } from "@/lib/shared-client";
 import { useSharedScan } from "@/hooks/use-shared-scan";
 import { StudentRosterUpload } from "@/components/student-roster-upload";
-import { READER_CHOICES, type ReaderChoice } from "@/lib/reader-choice";
+import { GLM_LABEL, READER_LABELS } from "@/lib/reader-choice";
+import { MAX_PDF_BYTES, MAX_PDF_PAGES } from "@/lib/pdf-scan";
 
 type ReaderStatus = { ready: boolean; model: string; message: string };
-async function readerStatus(reader: ReaderChoice): Promise<ReaderStatus> {
+async function readerStatus(): Promise<ReaderStatus> {
   try {
-    const response = await fetch(`/api/reader?reader=${reader}`, { signal: AbortSignal.timeout(5000), cache: "no-store" });
+    const response = await fetch("/api/reader", { signal: AbortSignal.timeout(5000), cache: "no-store" });
     if (!response.ok) throw new Error();
     return await response.json();
   } catch {
@@ -36,36 +40,42 @@ export function ExamApp() {
   const { resolvedTheme } = useTheme();
   const sync = useSharedScan();
   const { session, sessionRef, ready, error: storageError, paused, uploads, writing, updateRow, updateMeta } = sync;
-  const [captureMethod, setCaptureMethod] = useState<"stable" | "manual" | "rapid" | "gallery">("stable");
+  const [captureMethod, setCaptureMethod] = useState<"pdf" | "stable" | "manual" | "rapid" | "gallery">("pdf");
+  const [pdfSelection, setPdfSelection] = useState<{ file: File; opId: string; examId: string } | null>(null);
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState("");
   const importLock = useRef(false);
   const [mode, setMode] = useState<CheckMode>("single"), [status, setStatus] = useState<ReaderStatus | null>(null);
-  const [reader, setReader] = useState<ReaderChoice>("glm");
-  const [selected, setSelected] = useState<string | null>(null), [photo, setPhoto] = useState<{ id: string; url: string } | null>(null);
+  const [selected, setSelected] = useState<string | null>(null), [photo, setPhoto] = useState<{ id: string; url: string; clear: boolean } | null>(null);
   const [zoomedPhoto, setZoomedPhoto] = useState<string | null>(null);
+  const [originalPdfPreview, setOriginalPdfPreview] = useState(false);
   const photoZoom = selected !== null && zoomedPhoto === selected;
-  const photoUrl = photo?.id === selected ? photo.url : null;
+  const selectedRow = session.rows.find(row => row.id === selected);
+  const sourcePage = selectedRow?.pdfPage;
+  const clearPreview = Boolean(sourcePage) && !originalPdfPreview;
+  const photoUrl = photo?.id === selected && photo.clear === clearPreview ? photo.url : null;
+  const selectedHasPhoto = selectedRow?.hasPhoto;
+  const pdfInput = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null), replacement = useRef<string | null>(null);
   useEffect(() => {
     let disposed = false;
-    const refresh = () => void readerStatus(reader).then(value => { if (!disposed) setStatus(value); });
+    const refresh = () => void readerStatus().then(value => { if (!disposed) setStatus(value); });
     refresh(); const timer = setInterval(refresh, 10_000);
     return () => { disposed = true; clearInterval(timer); };
-  }, [reader]);
+  }, []);
   useEffect(() => {
     let disposed = false, url: string | undefined;
-    if (selected) void sharedPhoto(selected).then(blob => {
-      if (disposed) return; url = URL.createObjectURL(blob); setPhoto({ id: selected, url });
+    if (selected && selectedHasPhoto) void sharedPhoto(selected, clearPreview).then(blob => {
+      if (disposed) return; url = URL.createObjectURL(blob); setPhoto({ id: selected, url, clear: clearPreview });
     }).catch(() => { if (!disposed) toast.error("Bilgisayardaki kaynak görüntü açılamadı."); });
     return () => { disposed = true; if (url) URL.revokeObjectURL(url); };
-  }, [selected]);
+  }, [selected, selectedHasPhoto, sourcePage?.page, clearPreview]);
   const serverPending = session.rows.filter(row => row.status === "queued" || row.status === "reading").length;
   const pending = serverPending + uploads;
   const progress = uploads > 0 ? `${uploads} görüntü aktarım bekliyor · bu cihazda kayıtlı`
     : session.rows.some(row => row.status === "reading") ? "Okuma sürüyor · taramaya devam edebilirsiniz."
     : serverPending > 0 ? "Okuma sırası bekleniyor · taramaya devam edebilirsiniz." : "";
-  const issues = exportIssues(session), selectedRow = session.rows.find(row => row.id === selected);
+  const issues = exportIssues(session);
   const editable = sync.connected, usable = editable;
   const completed = session.rows.filter(row => row.status === "done").length;
   const excessiveRows = session.rows.flatMap((row, i) => (sumScores(row.draft.scores) ?? 0) > 100 ? [i + 1] : []);
@@ -101,7 +111,25 @@ export function ExamApp() {
   async function capture(blob: Blob, replacementId?: string, source: "camera" | "gallery" = "camera") {
     if (!usable) throw new Error("Bilgisayar bağlantısı hazır değil; görüntü korunmalı.");
     if (uploads >= MAX_PENDING) throw new Error("Cihazdaki aktarım kuyruğu dolu; aktarımın tamamlanmasını bekleyin.");
-    await sync.capture(blob, reader === "qwen" ? "single" : mode, replacementId, source, reader);
+    await sync.capture(blob, mode, replacementId, source);
+  }
+  async function importSelectedPdf() {
+    if (!pdfSelection || !usable || importLock.current) return;
+    importLock.current = true;
+    setImporting(true);
+    setImportProgress("PDF yükleniyor ve sayfalar hazırlanıyor…");
+    try {
+      await sync.importPdf(pdfSelection.file, pdfSelection.opId, pdfSelection.examId, mode);
+      setPdfSelection(null);
+      setImportProgress("PDF kuyruğa eklendi. Sayfalar dosyadaki sırayla okunacak.");
+    } catch (error) {
+      setImportProgress("");
+      toast.error(error instanceof Error && error.name !== "TimeoutError" && !(error instanceof TypeError)
+        ? error.message : "PDF aktarımı doğrulanamadı. Aynı dosya seçiliyken tekrar deneyin.");
+    } finally {
+      importLock.current = false;
+      setImporting(false);
+    }
   }
   function approve(row: ScanRow) {
     void sync.command({ action: "approve", id: row.id, signature: rowSignature(row, sessionRef.current) })
@@ -133,7 +161,7 @@ export function ExamApp() {
           </div>
           <nav className="header-nav" aria-label="Çalışma alanı">
             <a href="#exam-setup">Sınav düzeni</a>
-            <a href="#live-scan">Canlı tarama</a>
+            <a href="#live-scan">Tarama</a>
             <a href="#results">Sonuçlar <ArrowUpRight className="size-3.5" /></a>
           </nav>
           <div className="header-actions">
@@ -141,15 +169,15 @@ export function ExamApp() {
           <Button
             variant="outline"
             className="new-exam-button"
-            disabled={!usable || pending > 0 || writing > 0}
+            disabled={!usable || pending > 0 || writing > 0 || importing}
             onClick={() => {
               if (
                 window.confirm(
-                  "Yeni sınav telefon ve bilgisayardaki ortak tabloyu ve bilgisayarda saklanan fotoğrafları kaldırır. Önce Excel’inizi indirdiniz mi?",
+                  "Yeni sınav telefon ve bilgisayardaki ortak tabloyu ve bilgisayarda saklanan kaynak görüntüleri kaldırır. Önce Excel’inizi indirdiniz mi?",
                 )
               )
                 void sync.command({ action: "reset", revision: sync.snapshot()?.revision })
-                  .then(() => setSelected(null))
+                  .then(() => { setSelected(null); setPdfSelection(null); setImportProgress(""); })
                   .catch(() => undefined);
             }}
           >
@@ -236,7 +264,7 @@ export function ExamApp() {
                   type="number"
                   min={1}
                   max={MAX_QUESTIONS}
-                  disabled={!usable || session.rows.length > 0}
+                  disabled={!usable || importing || session.rows.length > 0}
                   defaultValue={session.pcMap.length}
                   onBlur={(e) => {
                     const count = Number(e.target.value);
@@ -259,32 +287,34 @@ export function ExamApp() {
               </div>
             </div>
             <p className="text-sm text-muted-foreground" title="Soru sayısı ilk kayıttan sonra korunur. Farklı soru sayısı için yeni sınav başlatın.">
-              Soru / PÇ eşleşmesi <span className="text-muted-foreground">(PÇ1–PÇ99)</span>
+              Soru / PÇ eşleşmesi <span className="text-muted-foreground">(PÇ1–PÇ99; bir soru birden fazla PÇ ile ilişkiliyse virgülle ayırın, ör. 1, 3)</span>
             </p>
             <div className="flex flex-wrap gap-3">
               {session.pcMap.map((pc, i) => (
-                <div key={i} className="w-24">
+                <div key={i} className="w-28">
                   <Label htmlFor={`pc-${i}`}>S{i + 1}</Label>
                   <div className="flex items-center gap-1">
                     <span className="text-sm">PÇ</span>
                     <Input
                       key={pc}
                       id={`pc-${i}`}
-                      aria-label={`S${i + 1} PÇ türü`}
-                      type="number"
-                      min={1}
-                      max={99}
+                      aria-label={`S${i + 1} PÇ türleri`}
+                      title={pcCodes(pc).join(" + ")}
+                      inputMode="numeric"
+                      placeholder="1, 3"
                       disabled={!editable}
-                      defaultValue={pc.slice(2)}
+                      defaultValue={pcLabel(pc)}
                       onBlur={(e) => {
-                        const value = `PÇ${e.target.value}`;
-                        if (validPcCode(value)) {
+                        const value = parsePcSet(e.target.value);
+                        if (value) {
+                          e.target.value = pcLabel(value);
+                          if (value === sessionRef.current.pcMap[i]) return;
                           const map = [...sessionRef.current.pcMap];
-                          map[i] = value as PcCode;
+                          map[i] = value;
                           updateMeta({ pcMap: map });
                         } else {
-                          e.target.value = sessionRef.current.pcMap[i].slice(2);
-                          toast.error("PÇ türü 1–99 arasında olmalı.");
+                          e.target.value = pcLabel(sessionRef.current.pcMap[i]);
+                          toast.error(`PÇ türleri 1–99 arasında olmalı; en fazla ${MAX_PCS_PER_QUESTION} PÇ virgülle ayrılabilir.`);
                         }
                       }}
                       onKeyDown={(e) => {
@@ -300,31 +330,54 @@ export function ExamApp() {
         <div className="grid gap-5 lg:grid-cols-[1.5fr_1fr]">
           <Card id="live-scan" className="scan-card">
             <CardHeader>
-              <CardTitle className="section-title"><span className="step-number">02</span><span>Görüntü ekleme yöntemi</span><span className="camera-badge"><span /> CANLI TARAMA</span></CardTitle>
+              <CardTitle className="section-title"><span className="step-number">02</span><span>Görüntü ekleme yöntemi</span></CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="mb-4 space-y-2">
-                <Label htmlFor="reader-choice">Okuma modeli</Label>
-                <select id="reader-choice" value={reader} disabled={importing}
-                  onChange={event => { setReader(event.target.value as ReaderChoice); setStatus(null); }}
-                  className="w-full rounded-lg border border-input bg-muted p-2 text-foreground">
-                  {READER_CHOICES.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-                </select>
-                <p className="text-xs text-muted-foreground">Yeni fotoğraflar seçtiğiniz modelle okunur. Kuyruktaki fotoğraflar kendi modeliyle devam eder.</p>
-              </div>
+              <p className="mb-4 text-sm text-muted-foreground">Okuyucu <span className="font-medium text-foreground">{GLM_LABEL}</span></p>
               <div className="mb-4 grid grid-cols-2 gap-2" role="group" aria-label="Görüntü ekleme yöntemi">
                 {([
+                  ["pdf", "PDF’den oku"],
                   ["stable", "Mevcut otomatik tarama"],
                   ["manual", "Seri fotoğraf çekimi"],
                   ["rapid", "Hızlı otomatik yakalama"],
                   ["gallery", "Galeriden toplu yükle"],
                 ] as const).map(([value, label]) => (
                   <Button key={value} variant={captureMethod === value ? "default" : "outline"}
-                    className="h-auto whitespace-normal py-3" aria-pressed={captureMethod === value}
-                    disabled={importing} onClick={() => setCaptureMethod(value)}>{label}</Button>
+                    className={`h-auto whitespace-normal py-3 ${value === "pdf" ? "col-span-2" : ""}`} aria-pressed={captureMethod === value}
+                    disabled={importing} onClick={() => { setCaptureMethod(value); setImportProgress(""); }}>{label}</Button>
                 ))}
               </div>
-              {captureMethod === "rapid" ? (
+              {captureMethod === "pdf" ? (
+                <div className="space-y-3 rounded-xl border p-4">
+                  <p className="text-sm text-muted-foreground">Her sınav kâğıdı PDF’de ayrı bir sayfada olmalı. Tek veya çok sayfalı bir PDF seçin.</p>
+                  <input ref={pdfInput} type="file" accept=".pdf,application/pdf" className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      const examId = sync.snapshot()?.examId;
+                      event.target.value = "";
+                      if (!file || !examId) return;
+                      setImportProgress("");
+                      if (!file.size || file.size > MAX_PDF_BYTES) {
+                        toast.error("PDF boş veya 50 MB sınırını aşıyor.");
+                        return;
+                      }
+                      setPdfSelection({ file, examId, opId: crypto.randomUUID() });
+                    }} />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button variant="outline" disabled={!usable || importing} onClick={() => pdfInput.current?.click()}>
+                      <FileText className="size-4" /> PDF seç
+                    </Button>
+                    {pdfSelection && <p className="min-w-0 break-all text-sm">{pdfSelection.file.name}</p>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button disabled={!usable || !pdfSelection || importing || writing > 0} onClick={() => void importSelectedPdf()}>
+                      {importing ? <LoaderCircle className="size-4 animate-spin" /> : <Upload className="size-4" />}
+                      PDF’yi okut
+                    </Button>
+                    <p className="text-xs text-muted-foreground">En fazla 50 MB ve {MAX_PDF_PAGES} sayfa.</p>
+                  </div>
+                </div>
+              ) : captureMethod === "rapid" ? (
                 <RapidCamera questionCount={session.pcMap.length}
                   enabled={usable && uploads < MAX_PENDING && !importing} onCapture={capture}/>
               ) : captureMethod !== "gallery" ? (
@@ -341,13 +394,13 @@ export function ExamApp() {
                   </Button>
                 </div>
               )}
-              <p className="mt-3 text-xs text-muted-foreground">{captureMethod === "rapid"
+              {captureMethod !== "pdf" && <p className="mt-3 text-xs text-muted-foreground">{captureMethod === "rapid"
                 ? "Uygun form ilk net algılamada yakalanır. Aynı kâğıt yeniden çekilmez; sıradakini koymadan önce kâğıdı çerçeveden çıkarın. Netlik için mevcut otomatik taramayı da seçebilirsiniz."
-                : "Fotoğrafı ekledikten sonra OCR sonucunu beklemeden devam edin. Hedef görüntü başına 3–5 saniyede aktarım; süre bağlantı ve cihaza bağlıdır."}</p>
-              {sync.lastTransferMs !== null && <p className="mt-2 text-sm text-success-text" role="status">Son fotoğraf bilgisayara aktarıldı · kayıt sonrası {(sync.lastTransferMs / 1000).toFixed(1)} sn · OCR sırayla devam ediyor.</p>}
+                : "Fotoğrafı ekledikten sonra OCR sonucunu beklemeden devam edin. Hedef görüntü başına 3–5 saniyede aktarım; süre bağlantı ve cihaza bağlıdır."}</p>}
+              {captureMethod !== "pdf" && sync.lastTransferMs !== null && <p className="mt-2 text-sm text-success-text" role="status">Son fotoğraf bilgisayara aktarıldı · kayıt sonrası {(sync.lastTransferMs / 1000).toFixed(1)} sn · OCR sırayla devam ediyor.</p>}
               {importProgress && <p role="status" aria-live="polite" className="mt-2 text-sm">{importProgress}</p>}
               <div className="mt-4 flex flex-wrap items-center gap-3">
-                <Button
+                {captureMethod !== "pdf" && captureMethod !== "gallery" && <Button
                   variant="outline"
                   disabled={!usable || importing || uploads >= MAX_PENDING}
                   onClick={() => {
@@ -357,7 +410,7 @@ export function ExamApp() {
                 >
                   <Upload className="size-4" />
                   Galeriden fotoğraf seç
-                </Button>
+                </Button>}
                 <Button
                   variant="ghost"
                   disabled={!usable}
@@ -366,18 +419,19 @@ export function ExamApp() {
                   <PencilLine className="size-4" />
                   Elle satır ekle
                 </Button>
-                {reader === "glm" && <label className="text-sm">
+                <label className="text-sm">
                   Okuma:{" "}
                   <select
                     aria-label="Okuma kontrolü"
                     value={mode}
+                    disabled={importing}
                     onChange={(e) => setMode(e.target.value as CheckMode)}
                     className="rounded-lg border border-input bg-muted p-2 text-foreground"
                   >
                     <option value="single">Tek · hızlı</option>
                     <option value="double">Çift · karşılaştırmalı</option>
                   </select>
-                </label>}
+                </label>
               </div>
               <input
                 ref={gallery}
@@ -443,7 +497,7 @@ export function ExamApp() {
                 size="sm"
                 variant="outline"
                 className="queue-check"
-                onClick={() => void readerStatus(reader).then(setStatus)}
+                onClick={() => void readerStatus().then(setStatus)}
               >
                 Okuyucuyu kontrol et
               </Button>
@@ -555,7 +609,7 @@ export function ExamApp() {
                         row.metadataApproval !==
                           metadataSignature(session, row) && (
                           <p className="mt-1 text-warning-text">
-                            Ders / PÇ kontrolü
+                            PÇ kontrolü
                           </p>
                         )}
                       {row.error && (
@@ -564,7 +618,10 @@ export function ExamApp() {
                       {row.draft.elapsedMs && (
                         <p>{(row.draft.elapsedMs / 1000).toFixed(1)} sn</p>
                       )}
-                      <p>{row.reader === "qwen" ? "Qwen3.5-9B" : "GLM-OCR"}</p>
+                      <p>{row.reader ? READER_LABELS[row.reader] : row.hasPhoto ? GLM_LABEL : null}</p>
+                      {row.pdfPage && <p className="mt-1 text-muted-foreground" title={row.pdfPage.fileName}>
+                        PDF · Sayfa {row.pdfPage.page}/{row.pdfPage.pageCount}
+                      </p>}
                     </TableCell>
                     {cellKeys(session.pcMap.length).map((key) => (
                       <TableCell key={key} className="p-1">
@@ -589,7 +646,7 @@ export function ExamApp() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => { setPhoto(null); setSelected(row.id); }}
+                          onClick={() => { setPhoto(null); setOriginalPdfPreview(false); setSelected(row.id); }}
                         >
                           Kontrol
                         </Button>
@@ -651,7 +708,7 @@ export function ExamApp() {
         <details className="workspace-footnote text-xs leading-5 text-muted-foreground">
           <summary>Oturum ve veri saklama</summary>
           <p>
-          Ortak tablo ve aktarılan kaynak fotoğraflar bilgisayarda saklanır.
+          Ortak tablo, PDF sayfa görüntüleri ve aktarılan fotoğraflar bilgisayarda saklanır.
           Telefon ve bilgisayar değişiklikleri yaklaşık bir saniyede görür.
           Excel’i almadan “Yeni sınav”ı kullanmayın; bu işlem tüm cihazlardaki
           ortak tabloyu temizler. Kamera için telefonda HTTPS gerekir.
@@ -666,26 +723,35 @@ export function ExamApp() {
       >
         <DialogContent className="flex max-h-[94dvh] max-w-[calc(100%-1rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl [&>*]:min-w-0">
           <DialogHeader className="shrink-0 border-b px-4 py-4 pr-10 text-left">
-            <DialogTitle>Satırı fotoğrafla kontrol edin</DialogTitle>
+            <DialogTitle>{sourcePage ? "Satırı PDF sayfasıyla kontrol edin" : "Satırı kaynak görüntüyle kontrol edin"}</DialogTitle>
             <DialogDescription>
-              Fotoğraftaki alanlarla karşılaştırın; gerekirse okunan değerleri düzenleyin.
+              Okunan değerleri kaynak kâğıtla karşılaştırın ve gerektiğinde düzenleyin.
             </DialogDescription>
           </DialogHeader>
           {selectedRow && (
             <>
               <div className="flex min-h-0 flex-col overflow-hidden lg:grid lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-                <section aria-label="Kaynak fotoğraf" className="shrink-0 border-b bg-muted p-3 lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-4">
+                <section aria-label={sourcePage ? "Kaynak PDF sayfası" : "Kaynak fotoğraf"} className="shrink-0 border-b bg-muted p-3 lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-4">
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">Kaynak fotoğraf</h3>
-                    {photoUrl && <Button variant="outline" size="sm" className="h-8 bg-card" aria-pressed={photoZoom}
-                      onClick={() => setZoomedPhoto(photoZoom ? null : selected)}>
-                      {photoZoom ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}
-                      {photoZoom ? "Sığdır" : "Büyüt"}
-                    </Button>}
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold">{sourcePage ? `PDF sayfası ${sourcePage.page}/${sourcePage.pageCount}` : "Kaynak fotoğraf"}</h3>
+                      {sourcePage && <p className="truncate text-xs text-muted-foreground" title={sourcePage.fileName}>{sourcePage.fileName}</p>}
+                    </div>
+                    <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                      {sourcePage && <Button variant={clearPreview ? "secondary" : "outline"} size="sm" className="h-8" aria-pressed={clearPreview}
+                        onClick={() => setOriginalPdfPreview(!originalPdfPreview)}>
+                        Belirgin görünüm
+                      </Button>}
+                      {photoUrl && <Button variant="outline" size="sm" className="h-8 bg-card" aria-pressed={photoZoom}
+                        onClick={() => setZoomedPhoto(photoZoom ? null : selected)}>
+                        {photoZoom ? <ZoomOut className="size-4" /> : <ZoomIn className="size-4" />}
+                        {photoZoom ? "Sığdır" : "Büyüt"}
+                      </Button>}
+                    </div>
                   </div>
                   {photoUrl ? (
-                    <div className="max-h-[30dvh] overflow-auto rounded-lg border bg-card lg:max-h-[65dvh]" tabIndex={0} aria-label="Fotoğraf görünümü; büyütüldüğünde kaydırabilirsiniz">
-                      <img src={photoUrl} alt="Bu satırın kaynak sınav kâğıdı"
+                    <div className="max-h-[30dvh] overflow-auto rounded-lg border bg-card lg:max-h-[65dvh]" tabIndex={0} aria-label="Kaynak görüntü; büyütüldüğünde kaydırabilirsiniz">
+                      <img src={photoUrl} alt={sourcePage ? `Sınav kâğıdı, PDF sayfası ${sourcePage.page}` : "Bu satırın kaynak sınav kâğıdı"}
                         className={photoZoom ? "block w-[180%] max-w-none" : "mx-auto block max-h-[30dvh] w-full object-contain lg:max-h-none"} />
                     </div>
                   ) : (
@@ -717,8 +783,16 @@ export function ExamApp() {
                   {totalMismatch && <p className="rounded-lg bg-warning-soft p-3 text-xs leading-5 text-warning-text">Yazılı toplam ({selectedRow.draft.writtenTotal}) ve puan toplamı ({scoreSum}) farklı. Puanları ve toplamı fotoğrafla karşılaştırın.</p>}
                   {!!metadataReview.length && (
                     <div className="rounded-lg bg-warning-soft p-3 text-xs leading-5 text-warning-text">
-                      <p className="font-medium">Ders / PÇ bilgilerini fotoğrafla karşılaştırın.</p>
+                      <p className="font-medium">PÇ eşleşmelerini fotoğrafla karşılaştırın.</p>
                       <ul className="mt-1 space-y-1">{metadataReview.map(warning => <li key={warning}>{warning}</li>)}</ul>
+                      {selectedRow && editable && selectedRow.draft.pcMap?.length === session.pcMap.length
+                        && selectedRow.draft.pcMap.every(validPcSet)
+                        && JSON.stringify(selectedRow.draft.pcMap) !== JSON.stringify(session.pcMap) && (
+                        <Button type="button" size="sm" variant="outline" className="mt-2"
+                          onClick={() => updateMeta({ pcMap: [...selectedRow.draft.pcMap!] })}>
+                          Kâğıttaki eşleşmeyi kullan
+                        </Button>
+                      )}
                     </div>
                   )}
                   {rosterMatch && <div className="rounded-lg border border-input p-3 text-sm">
@@ -741,7 +815,7 @@ export function ExamApp() {
               {selectedRow.status === "done" && selectedRow.hasPhoto && <div className="mr-auto space-y-1">
                 <Button variant="outline" disabled={!usable || writing > 0} onClick={() =>
                   void sync.command({ action: "reread", id: selectedRow.id, signature: rowSignature(selectedRow, sessionRef.current) })
-                    .then(() => { setSelected(null); toast.success("Kaynak fotoğraf yeniden okuma sırasına alındı."); }).catch(() => undefined)}>
+                    .then(() => { setSelected(null); toast.success("Kaynak görüntü yeniden okuma sırasına alındı."); }).catch(() => undefined)}>
                   <ScanLine className="size-4" />Yeniden oku
                 </Button>
                 <p className="text-xs text-muted-foreground">Elle düzenlediğiniz dolu hücreler korunur; boş hücreler yeniden okunur.</p>

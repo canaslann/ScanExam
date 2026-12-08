@@ -1,6 +1,6 @@
 import type { SharedSnapshot } from "./shared-session.ts";
 import { restoreSession } from "./scan-session.ts";
-import type { ReaderChoice } from "./reader-choice.ts";
+import type { CheckMode } from "./reader-contract.ts";
 
 export class SyncError extends Error {
   status: number;
@@ -33,15 +33,21 @@ export async function sharedCommand(command: Record<string, unknown>): Promise<S
     }
   }
 }
-export async function uploadCapture(job: { id: string; opId: string; examId: string; mode: string; reader?: ReaderChoice; source?: "camera" | "gallery"; blob: Blob }): Promise<SharedSnapshot> {
+export async function uploadCapture(job: { id: string; opId: string; examId: string; mode: string; source?: "camera" | "gallery"; blob: Blob }): Promise<SharedSnapshot> {
   const params = new URLSearchParams({ action: "capture", id: job.id, opId: job.opId, examId: job.examId, mode: job.mode });
   params.set("source",job.source || "camera");
-  params.set("reader", job.reader || "glm");
   return responseSnapshot(await fetch(`/api/shared?${params}`, { method: "POST", headers: { "Content-Type": job.blob.type || "image/jpeg" },
     body: job.blob, signal: AbortSignal.timeout(30_000) }));
 }
-export async function sharedPhoto(id: string): Promise<Blob> {
-  const response = await fetch(`/api/shared?photo=${encodeURIComponent(id)}`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+export async function uploadPdfScan(file: File, opId: string, examId: string, mode: CheckMode, questionCount: number): Promise<SharedSnapshot> {
+  const params = new URLSearchParams({ action: "pdf", opId, examId, mode, questionCount: String(questionCount), fileName: file.name.trim() });
+  return responseSnapshot(await fetch(`/api/shared?${params}`, { method: "POST", headers: { "Content-Type": "application/pdf" },
+    body: file, signal: AbortSignal.timeout(150_000) }));
+}
+export async function sharedPhoto(id: string, clear = false): Promise<Blob> {
+  const params = new URLSearchParams({ photo: id });
+  if (clear) params.set("view", "clear");
+  const response = await fetch(`/api/shared?${params}`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new SyncError("Bilgisayardaki kaynak fotoğraf açılamadı.", response.status);
   return response.blob();
 }

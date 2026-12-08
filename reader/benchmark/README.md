@@ -12,14 +12,14 @@ Referans dosyası `work/benchmark/cases.json` yerel tutulur. Fotoğraf yolların
 node reader/benchmark/prepare.mjs
 node reader/benchmark/prepare.mjs --width 1024
 node reader/benchmark/prepare.mjs --region-scale 2
-node reader/benchmark/setup.mjs glm-ocr:q8_0 qwen2.5vl:3b qwen3.5:2b
+node reader/benchmark/setup.mjs glm-ocr:q8_0
 node reader/benchmark/setup.mjs paddle
 ```
 
 Normal Ollama indirmesi bağlantı nedeniyle başarısızsa aynı resmî registry/manifest/digest/önbellek düzenini kullanan alternatif:
 
 ```powershell
-node reader/benchmark/download-ollama.mjs glm-ocr:q8_0 qwen2.5vl:3b qwen3.5:2b
+node reader/benchmark/download-ollama.mjs glm-ocr:q8_0
 ```
 
 İndirmeler kısmi dosyalardan devam eder. Büyük bağlantılar kopuyorsa küçük aralıklar denenebilir; her aralığın HTTP 206, Content-Range ve boyut bilgisi, kurulumdan önce de bütün dosyanın SHA-256 değeri doğrulanır:
@@ -41,7 +41,6 @@ node reader/benchmark/run.mjs --device auto --output work/benchmark/all-auto.jso
 node reader/benchmark/run.mjs --device cpu --threads 4 --output work/benchmark/all-cpu.json
 
 # Tek model / görüntü boyutu deneyi
-node reader/benchmark/run.mjs --device cpu --models qwen3.5:4b --cases work/benchmark/prepared-cases-1024.json --output work/benchmark/qwen35-4b-cpu-1024.json
 
 node reader/benchmark/report.mjs work/benchmark/all-auto.json work/benchmark/all-cpu.json
 npm test
@@ -49,7 +48,7 @@ npm test
 
 Önceden aynı adlı sonuç dosyası varsa `--output` için yeni bir ad seçin; sonuçlar her okumadan sonra bu dosyaya yazılır. Ham cevaplar kişisel veri içerebilir ve Git tarafından dışlanan `work/benchmark` altında tutulmalıdır.
 
-Qwen varsayılan olarak uygulamadaki JSON sözleşmesini ve prompt'u kullanır. `--qwen-mode regions` aynı üç bölgeyi daha küçük JSON sözleşmeleriyle okur. GLM-OCR varsayılan olarak yerel `/api/generate` ve üreticinin önerdiği boş JSON nesnesi biçimindeki çıkarım istemini kullanır (`top-native-json`). Eski uygulama istemiyle kontrol için `--glm-mode contract`, yerel OCR görevleriyle aynı üç bölgeyi okumak için `--glm-mode regions` kullanılabilir. Paddle kendi `OCR:` / `Table Recognition:` görevleriyle üç bölgeyi okur. Bu bölgeler elle işaretlidir; süre otomatik hizalama/bölge bulmayı içermez. Paddle'ın auto profili paketlenmiş NVIDIA CUDA backend'ini kullanır; diğer GPU türleri için hazır destek iddiası yoktur. Gerçek offload sunucu günlüğünden kontrol edilmelidir.
+GLM-OCR varsayılan olarak yerel `/api/generate` ve üreticinin önerdiği boş JSON nesnesi biçimindeki çıkarım istemini kullanır (`top-native-json`). Eski uygulama istemiyle kontrol için `--glm-mode contract`, yerel OCR görevleriyle aynı üç bölgeyi okumak için `--glm-mode regions` kullanılabilir. Paddle kendi `OCR:` / `Table Recognition:` görevleriyle üç bölgeyi okur. Bu bölgeler elle işaretlidir; süre otomatik hizalama/bölge bulmayı içermez. Paddle'ın auto profili paketlenmiş NVIDIA CUDA backend'ini kullanır; diğer GPU türleri için hazır destek iddiası yoktur. Gerçek offload sunucu günlüğünden kontrol edilmelidir.
 
 Paddle'ın OTSL tablo çıktısı hücre konumları korunarak ayrıştırılır. Boş hücreler kaydırılmaz; yazılı toplam puanların toplamından hesaplanmaz. `--region-scale 2` yalnız bölge resimlerini iki kat büyütür; bu yeni görüntü ayrıntısı üretmez ve her modelde iyileşme garantisi değildir. Bu profil için `--cases work/benchmark/prepared-cases-regions-x2.json` kullanılır.
 
@@ -80,40 +79,14 @@ Gerekirse Python yolunu `BENCHMARK_PYTHON` ile verin. Kopya ve Ollama alias'ı e
 
 ## Bu oturumdaki durum
 
-GLM-OCR ve PaddleOCR-VL-1.5 indirmeleri tamamlandı. CPU/GPU deneyleri, Qwen3.5-4B referansı ve bölge büyütme denemeleri `work/benchmark/comparison.md` içindedir. Karar özeti `work/benchmark/decision.md` dosyasıdır. İlk Paddle kaydının OTSL ayrıştırıcısı eksikti; düzeltilmiş ayrıştırıcıyla testler yeniden çalıştırıldı ve yalnız bu kayıtlar karşılaştırmaya alındı. Ham eski kayıtlar tanı için korunur.
+GLM-OCR ve PaddleOCR-VL-1.5 CPU/GPU deneyleri ve bölge büyütme denemeleri `work/benchmark/comparison.md` dosyasındadır.
 
-İlk aşamada yalnız GLM ve Paddle indirildi/denendi. Kullanıcının 2026-10-06 onayıyla Qwen3.5-2B'nin resmî Ollama Q8_0 paketi de indirildi ve hem bölgesel JSON hem tek üst tablo sözleşmesiyle GPU/CPU deneylerine alındı. Güncel model kararı `work/benchmark/decision-2026-10-06.md` dosyasıdır. Qwen2.5-VL-3B ertelendi; bu model için ölçüm yoktur. Uygulamanın üretim modeli ve 120 saniyelik zaman aşımı değiştirilmedi.
+## Uygulamanın GLM-OCR ölçümü
 
-## Uygulama hızlandırma ölçümü
-
-`production.mjs`, uygulamanın gerçek veri doğrulama, istem, hata/kalite geri dönüşü ve çift kontrol akışını çalıştırır. Varsayılan `--strategy adaptive`, gerçek `/api/ps` GPU belleğine göre CPU'da bütün tabloyu koruyan boş alan kırpmasını, GPU'da bölgesel okumayı seçer. Soğuk model görüntüsüz yüklenir; CPU/GPU kullanımı doğrulanamazsa özgün akış korunur. `--strategy auto` yalnız bölgesel deneyi zorlar; `compact` bütün tablo kırpmasını, `top` eski akışı zorlar.
-
-Bölgeler elle verilmez: `lib/paper-regions.ts` yalnız piksel ve tablo çizgilerinden şablonu doğrular. Öğrenci kırpımı üst form bağlamını korur. GPU'da sayısal bölge önce okunur; eksik/belirsiz/tutarsız puan, yazılı toplam veya PÇ eşleşmesi varsa diğer iki bölgeye zaman harcamadan özgün tam tablo istemine dönülür. CPU'da Not satırı altına pay bırakılır, üst tablonun tamamı ve özgün istem aynen korunur. Hiçbir değer aritmetikle düzeltilmez.
+Uygulamadaki otomatik görüntü hazırlama ve GLM-OCR okuma akışı için etiketli bir vaka dosyası kullanın.
 
 ```powershell
-node reader/benchmark/production.mjs --device cpu --strategy top --output work/benchmark/production-baseline-cpu.json
-node reader/benchmark/production.mjs --device cpu --output work/benchmark/production-regions-cpu.json
-node reader/benchmark/production.mjs --device auto --output work/benchmark/production-regions-gpu.json
-node reader/benchmark/production.mjs --device auto --check-mode double --limit 1 --output work/benchmark/production-double-one.json
-node reader/benchmark/production.mjs --device auto --check-mode double --case-id paper-4 --output work/benchmark/production-double-fallback.json
+node reader/benchmark/glm-production.mjs --cases work/benchmark/cases.json
 ```
 
-Burada 120/240 saniyelik uygulama son tarihleri geçerlidir (eski model benchmark'ındaki 600 saniye değil). Süre otomatik bölge bulma/kırpma ve bütün model/geri dönüş isteklerini içerir. CLI, hazırlanmış JPEG üzerinde sharp kullanır; tarayıcı özgün fotoğrafın canvas pikselini kullanır. Tarayıcıdaki JPEG kodlaması bit düzeyinde aynı değildir; bu ölçümler telefon yüklemesi/UI ve özgün fotoğraf çözümlemesini içermez. `--limit 1` dört kâğıdın doğruluk testi sayılmaz. İki alanın birlikte yanlış ama toplamının tutarlı olması geri dönüş tarafından kesin yakalanamaz; öğretmen kontrolü zorunlu kalır.
-
-İlk dar öğrenci kırpımı ve kısaltılmış sayısal tam tablo istemi doğruluk kaybı gösterdiği için reddedildi. Son bağlamlı bölgesel yöntem CPU'da, bütün tablo kırpması ise GPU'da öğrenci numarası gerilemesi gösterdi; ikisi tek başına genel varsayılan olarak kabul edilmedi. `production-auto-*` ve `production-guarded-*` kayıtları yalnız tanıdır; kabul edilen hızlandırma olarak sıralanmamalıdır. Son doğrulama özeti `work/benchmark/optimization-2026-10-06.md` içindedir.
-
-Qwen3.5-2B deneyinin tekrar çalıştırılması (sonuçlar mevcutsa yeni çıktı dosya adları seçin):
-
-```powershell
-node reader/benchmark/download-ollama.mjs qwen3.5:2b
-node reader/benchmark/run.mjs --device auto --models qwen3.5:2b --qwen-mode regions --output work/benchmark/qwen35-2b-regions-auto.json
-node reader/benchmark/run.mjs --device cpu --models qwen3.5:2b --qwen-mode regions --output work/benchmark/qwen35-2b-regions-cpu.json
-node reader/benchmark/run.mjs --device auto --models qwen3.5:2b --output work/benchmark/qwen35-2b-top-auto.json
-node reader/benchmark/run.mjs --device cpu --models qwen3.5:2b --output work/benchmark/qwen35-2b-top-cpu.json
-```
-
-Bu paket yaklaşık 2,68 GB'dır ve bütün blob'lar resmî manifestteki SHA-256 değerleriyle doğrulandı. GLM/Paddle/Qwen3.5-4B sonuçları 2026-10-02, Qwen3.5-2B sonuçları 2026-10-06 ölçümleridir; aynı makine/motor/veri seti kullanıldı, fakat işletim sistemi ve arka plan yükü günler arasında aynı olmak zorunda değildir. Başka bir Qwen2B quantization paketi veya yeni kâğıtlar için bu sonuçların aynılığı varsayılmamalıdır.
-
-İlk CPU/1600 isteğinin başlangıcında önceki auto testinden kalan benchmark model süreci de bellekteydi; daha sonra temizlendi. Bu satırın ilk okuma süresi temiz başlangıç olarak kullanılmamalıdır. Sıcak süreler ve CPU/1024 deneyinin ayrı kayıtları korunur.
-
-Son seçimde hız, doğruluk ve düşük donanım ihtiyacı birlikte değerlendirilmelidir. Gerçek ofis bilgisayarında ve yeni, daha geniş bir kâğıt setinde doğrulama yapılmadan minimum donanım veya eşdeğer doğruluk iddiasında bulunmayın.
+Hazır kırpılmış görüntüler için `--prepared` ekleyin. Sonuçlar ad-soyad, öğrenci numarası, soru puanları ve yazılı Not için ayrı doğruluk ölçümü içerir. Ölçüm model hazırlığını ayrı kaydeder ve her kâğıdın işlenme süresini raporlar.

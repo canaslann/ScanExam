@@ -1,10 +1,82 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import sharp from "sharp";
 import { refineConfusableScores, refineExcessScores } from "../lib/score-refinement.ts";
 import { readLocalPaper } from "../lib/local-reader.ts";
+import { verifyPdfGrades } from "../lib/glm-ocr.ts";
+import { strengthenScanInk } from "../lib/paper-preparation.ts";
 
 const cells = count => Array.from({ length: count }, (_, i) => ({ color: `cell-${i}`, padded: `padded-${i}` }));
 const original = ["20", "20", "74", "18", "9"];
+
+test("PDF verification corrects a written grade only when visual reads agree and preserves a real mismatch", async () => {
+  const signal = new AbortController().signal;
+  const paper = { pdfGrades: { table: "table", writtenTotal: "detail" }, totalImage: "color" };
+  const first = { fullName: "", studentNumber: "", scores: ["15", "5", "20", "13", "20"], writtenTotal: "78", confidence: {} };
+  const requests = [];
+  const check = async (initial, readings) => verifyPdfGrades(initial, paper, async image => {
+    requests.push(image);
+    return image === "table" ? `| Puan | ${initial.scores.join(" | ")} |\n| Not | ${readings.table} |` : readings[image];
+  }, signal);
+  const corrected = await check(first, { table: "73", detail: "73" });
+  assert.equal(corrected.writtenTotal, "73");
+  assert.deepEqual(corrected.alternatives.writtenTotal, ["78", "73"]);
+  assert.deepEqual(requests.splice(0), ["table", "detail"]);
+  const conflict = await check(first, { table: "73", detail: "75", color: "78" });
+  assert.equal(conflict.writtenTotal, "78", "arithmetic must not choose 73 when readings disagree");
+  assert.deepEqual(conflict.alternatives.writtenTotal, ["78", "73", "75"]);
+  const mismatch = { ...first, writtenTotal: "68" };
+  assert.equal(await check(mismatch, { table: "68", detail: "68" }), mismatch);
+  const matching = { ...first, writtenTotal: "73" };
+  assert.equal(await verifyPdfGrades(matching, paper, async () => assert.fail("matching grades skip PDF retries"), signal), matching);
+  const withInk = await verifyPdfGrades(first, { ...paper, pdfGrades: { ...paper.pdfGrades, ink: "masked" } }, async image =>
+    image === "table" ? "| Puan | 15 | 5 | 20 | 13 | 20 |\n| Not | 78 |" : "73", signal);
+  assert.equal(withInk.writtenTotal, "73", "two isolated views can distinguish handwriting from printed rules");
+});
+
+test("PDF verification keeps populated scores and fills missing scores only with matching visual evidence", async () => {
+  const stroke = await sharp({ create: { width: 20, height: 15, channels: 3, background: "#f4cdd0" } }).png().toBuffer();
+  const color = (await sharp({ create: { width: 100, height: 35, channels: 3, background: "#ffffff" } })
+    .composite([{ input: stroke, left: 20, top: 10 }]).png().toBuffer()).toString("base64");
+  const cell = await strengthenScanInk(color, "detail");
+  const image = sharp(Buffer.from(cell, "base64"));
+  assert.ok((await image.metadata()).height > 100);
+  const pixel = await image.extract({ left: 95, top: 60, width: 1, height: 1 }).raw().toBuffer();
+  assert.ok(pixel[0] < 90, "pale red ink becomes dark in the OCR copy");
+  const first = { fullName: "", studentNumber: "", scores: ["20", "10"], writtenTotal: "42", confidence: {} };
+  const paper = { pdfGrades: { table: "table", writtenTotal: "detail" }, scoreCells: [{ color }, { color }] };
+  const read = async (image, verified) => image === "table" ? "| Puan | 20 | 20 |\n| Not | 42 |"
+    : image === "detail" ? "42" : image === cell ? verified : assert.fail("unexpected crop");
+  const signal = new AbortController().signal;
+  const checked = await verifyPdfGrades(first, paper, image => read(image, "20"), signal);
+  assert.deepEqual(checked.scores, first.scores, "two similarly enhanced views must not overwrite a populated question score");
+  assert.equal(checked.writtenTotal, "42");
+  assert.deepEqual(checked.alternatives.s2, ["10", "20"]);
+  const missing = await verifyPdfGrades({ ...first, scores: ["20", ""] }, paper, image => read(image, "20"), signal);
+  assert.deepEqual(missing.scores, ["20", "20"]);
+  const conflict = await verifyPdfGrades(first, paper, image => read(image, "10"), signal);
+  assert.deepEqual(conflict.scores, first.scores);
+  assert.ok(conflict.reviewFields.includes("s2"));
+});
+
+test("single-mode production reader rechecks an inconsistent PDF grade and skips the extra OCR for a regular image", async t => {
+  const previousFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previousFetch; });
+  const requested = [];
+  globalThis.fetch = async (_url, options) => {
+    const [image] = JSON.parse(options.body).images;
+    requested.push(image);
+    const response = image === "identity" ? "Adi Soyadi Ornek Ogrenci\nNumarasi 00001234567" : image === "detail" ? "73" : `| Puan | 15 | 5 | 20 | 13 | 20 |\n| Not | ${image === "table" ? "73" : "78"} |`;
+    return Response.json({ done: true, done_reason: "stop", response });
+  };
+  const first = { image: "source", fastScoresImage: "source", identityImage: "identity" };
+  const signal = new AbortController().signal;
+  const pdf = await readLocalPaper(first.image, "single", signal, 5, { ...first, pdfGrades: { table: "table", writtenTotal: "detail" } });
+  assert.equal(pdf.writtenTotal, "73");
+  assert.deepEqual(requested.splice(0), ["source", "identity", "table", "detail"]);
+  assert.equal((await readLocalPaper(first.image, "single", signal, 5, first)).writtenTotal, "78");
+  assert.deepEqual(requested, ["source", "identity"]);
+});
 
 test("confusable digits are checked with literal evidence even below 100 and with a matching written sum", async () => {
   const first = ["13", "1", "7", "8", "9"];
@@ -12,7 +84,7 @@ test("confusable digits are checked with literal evidence even below 100 and wit
   const requests = [];
   const result = await refineConfusableScores(first, cells(5), async image => {
     requests.push(image); return literal[Number(image.split("-")[1])];
-  }, async image => literal[Number(image.split("-")[1])]);
+  });
   assert.deepEqual(result.scores, literal);
   assert.deepEqual(first, ["13", "1", "7", "8", "9"]);
   assert.deepEqual(result.reviewFields, ["s1", "s2", "s3"]);
@@ -21,24 +93,17 @@ test("confusable digits are checked with literal evidence even below 100 and wit
 });
 
 test("digit corrections require independent visual support; unavailable and conflicting checks preserve originals", async () => {
-  for (const verification of [undefined, async () => "", async () => "13", async () => "8"]) {
-    const result = await refineConfusableScores(["13"], cells(1), async () => "17", verification);
+  for (const other of ["", "13", "8"]) {
+    const result = await refineConfusableScores(["13"], cells(1), async image => image.startsWith("cell") ? "17" : other);
     assert.deepEqual(result.scores, ["13"]);
-    assert.deepEqual(result.alternatives.s1, [...new Set(["13", "17", ...(verification ? [await verification()].filter(Boolean) : [])])]);
+    assert.deepEqual(result.alternatives.s1, [...new Set(["13", "17", other].filter(Boolean))]);
     assert.deepEqual(result.reviewFields, ["s1"]);
   }
-  const agreed = await refineConfusableScores(["2"], cells(1), async () => "2", async () => assert.fail("agreed crops need no extra check"));
+  const duplicate = await refineConfusableScores(["13"], [{ color: "same", padded: "same" }], async () => "17");
+  assert.deepEqual(duplicate.scores, ["13"]);
+  const agreed = await refineConfusableScores(["2"], cells(1), async () => "2");
   assert.deepEqual(agreed.reviewFields, []);
-  const conflicting = await refineConfusableScores(["13"], cells(1), async image => image.startsWith("cell") ? "17" : "13", async () => "17");
-  assert.deepEqual(conflicting.scores, ["17"]);
-  const secondModel = await refineConfusableScores(["17"], cells(1), async image => image.startsWith("cell") ? "n" : "17", async () => "12");
-  assert.deepEqual(secondModel.scores, ["12"], "two independent-model crop views can resolve a native 2/7 confusion");
-  let extraCalls = 0;
-  const disputed = await refineConfusableScores(["17"], cells(1), async () => "17.", async () => ++extraCalls === 1 ? "12" : "17");
-  assert.deepEqual(disputed.scores, ["17"]);
-  const formatting = await refineConfusableScores(["13"], cells(1), async () => "13.", async () => "13");
-  assert.deepEqual(formatting.reviewFields, []);
-  const impossible = await refineConfusableScores(["13", "80"], cells(2), async () => "73", async () => "73");
+  const impossible = await refineConfusableScores(["13", "80"], cells(2), async () => "73");
   assert.deepEqual(impossible.scores, ["13", "80"]);
   await assert.rejects(refineConfusableScores(["2"], cells(1), async () => { throw new Error("cancelled"); }), /cancelled/);
 });
@@ -53,12 +118,11 @@ test("digit checks stay bounded on large forms and skip invalid or missing geome
 });
 
 test("an impossible total triggers only relevant cells and selects supported literal 14, never a calculated remainder", async () => {
-  const requests = [], verify = [];
+  const requests = [];
   const result = await refineExcessScores(original, cells(5), async image => {
-    requests.push(image); return image.startsWith("cell") ? "14" : "74";
-  }, async image => { verify.push(image); return "14"; });
+    requests.push(image); return "14";
+  });
   assert.deepEqual(requests, ["cell-2", "padded-2"]);
-  assert.deepEqual(verify, ["padded-2"]);
   assert.deepEqual(result.scores, ["20", "20", "14", "18", "9"]);
   assert.deepEqual(result.alternatives.s3, ["74", "14"]);
   assert.deepEqual(original, ["20", "20", "74", "18", "9"]);
@@ -75,7 +139,7 @@ test("ordinary and exactly-100 totals, blanks and mismatched geometry never trig
 
 test("unsupported, invalid, or still excessive rereadings keep originals with alternatives; cancellation propagates", async () => {
   for (const extra of ["", "41", "101", "1/4", "1 4"]) {
-    const result = await refineExcessScores(original, cells(5), async image => image.startsWith("cell") ? "14" : "74", async () => extra);
+    const result = await refineExcessScores(original, cells(5), async image => image.startsWith("cell") ? "14" : extra);
     assert.deepEqual(result.scores, original);
     assert.ok(result.reviewFields.includes("s3"));
     assert.ok(result.alternatives.s3.includes("14"));
@@ -96,49 +160,14 @@ test("unequal scores and dynamic question counts use visual evidence without ass
   }
 });
 
-test("production uses the installed checker only for a disagreeing excessive score and sends no expected digits", async t => {
-  const originalFetch = globalThis.fetch, originalModel = process.env.SCANEXAM_MODEL;
-  t.after(() => { globalThis.fetch = originalFetch; if (originalModel === undefined) delete process.env.SCANEXAM_MODEL; else process.env.SCANEXAM_MODEL = originalModel; });
-  process.env.SCANEXAM_MODEL = "glm-ocr-eot:q8_0";
-  const paper = { image: "full", regions: { scores: "scores", student: "student", course: "course" },
-    identity: { fullNameZoom: "name", fullNameLabelled: "name", studentNumberZoom: "number", studentNumberLabelled: "number" }, scoreCells: cells(5) };
-  for (const fail of [false, true]) {
-    let scoreChecks = 0;
-    globalThis.fetch = async (url, options) => {
-      if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: "qwen3.5:4b" }] });
-      const body = JSON.parse(options.body);
-      if (url.endsWith("/api/chat")) {
-        const message = body.messages[0];
-        if (!message.images) return Response.json({ done: true, message: { content: '{"needsVisualCheck":false}' } });
-        scoreChecks++;
-        assert.deepEqual(message.images, ["padded-2"]);
-        assert.ok(!/14|74|141|81/.test(message.content), "no expected answers or arithmetic in the visual prompt");
-        assert.equal(body.options.num_gpu, 8);
-        if (fail) throw new Error("optional offline");
-        return Response.json({ done: true, message: { content: '{"value":"14"}' } });
-      }
-      const image = body.images[0];
-      const response = image === "scores" ? "|Soru-PÇ İlişkisi|(S1)-PÇ2|(S2)-PÇ1|(S3)-PÇ3|(S4)-PÇ2|(S5)-PÇ4|\n|Puan:|20|20|74|18|9|\n|Not:|87|"
-        : image === "cell-2" ? "14" : image === "padded-2" ? "74" : image === "course" ? "DERS101 ÖRNEK DERS" : image === "name" ? "Örnek Öğrenci" : "00001234567";
-      return Response.json({ done: true, response });
-    };
-    const result = await readLocalPaper("full", "double", new AbortController().signal, undefined, undefined, 5, paper);
-    assert.equal(scoreChecks, 2);
-    assert.deepEqual(result.scores, fail ? original : ["20", "20", "14", "18", "9"]);
-    assert.equal(result.writtenTotal, "87", "scores cannot invent the handwritten total");
-    assert.equal(result.studentNumber, "00001234567");
-  }
-});
-
-
 test("a complete independent row check skips matching cell requests but disagreements retain visual verification", async () => {
   const first = ["13", "1", "7", "8", "9"];
-  const agreed = await refineConfusableScores(first, cells(5), async () => assert.fail("matching row needs no per-cell request"), undefined, [...first]);
+  const agreed = await refineConfusableScores(first, cells(5), async () => assert.fail("matching row needs no per-cell request"), [...first]);
   assert.deepEqual(agreed.scores, first);
   const calls = [];
-  const result = await refineConfusableScores(first, cells(5), async image => { calls.push(image); return "17"; }, async () => "17", ["17", "1", "7", "8", "9"]);
+  const result = await refineConfusableScores(first, cells(5), async image => { calls.push(image); return "17"; }, ["17", "1", "7", "8", "9"]);
   assert.deepEqual(result.scores, ["17", "1", "7", "8", "9"]);
   assert.deepEqual(calls, ["cell-0", "padded-0"]);
-  const unsupported = await refineConfusableScores(first, cells(5), async () => "17", undefined, ["17", "1", "7", "8", "9"]);
+  const unsupported = await refineConfusableScores(first, cells(5), async image => image.startsWith("cell") ? "17" : "13", ["17", "1", "7", "8", "9"]);
   assert.deepEqual(unsupported.scores, first, "row disagreement alone must not rewrite a grade");
 });

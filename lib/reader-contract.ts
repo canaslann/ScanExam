@@ -1,4 +1,5 @@
 import type { ExamState, ScanOutput } from "./exam";
+import { validPcSet } from "./exam.ts";
 import { REGION_KEYS, type RegionKey } from "./paper-regions.ts";
 
 export const FIELD_KEYS = [
@@ -45,7 +46,7 @@ export const PAPER_SCHEMA = {
     writtenTotal: { type: "string" },
     pcMap: {
       type: "array",
-      items: { type: "string", pattern: "^(PÇ[1-9][0-9]?|)$" },
+      items: { type: "string", pattern: "^(PÇ[1-9][0-9]?(\\+PÇ[1-9][0-9]?)*|)$" },
       minItems: 5,
       maxItems: 5,
     },
@@ -193,13 +194,20 @@ export function sumScores(scores: readonly string[]): number | null {
   );
 }
 
+export function totalMismatchWarning(scores: readonly string[], writtenTotal: string): string | undefined {
+  const calculated = sumScores(scores);
+  const written = parseScore(writtenTotal);
+  if (calculated !== null && written !== null && Math.abs(calculated - written) > 0.001)
+    return `Kâğıtta yazan toplam (${writtenTotal}) ile puanların toplamı (${calculated}) uyuşmuyor. Uyuşmazlığı fotoğrafla kontrol edin.`;
+}
+
 function boundedText(value: unknown, length = 120): string {
   return typeof value === "string"
     ? value.trim().replace(/\s+/g, " ").slice(0, length)
     : "";
 }
 
-export function normalizePaper(raw: unknown, questionCount = 5): ScanOutput {
+export function normalizePaper(raw: unknown, questionCount = 5, includeCourse = true): ScanOutput {
   if (
     !Number.isInteger(questionCount) ||
     questionCount < 1 ||
@@ -236,20 +244,25 @@ export function normalizePaper(raw: unknown, questionCount = 5): ScanOutput {
   // The printed code/title share one cell separated by a dash. The model can
   // attach that delimiter to either field; remove only the boundary delimiter,
   // never an internal code dash or any handwriting character.
-  const courseCode = boundedText(data.courseCode, 60)
+  const courseCode = boundedText(includeCourse ? data.courseCode : undefined, 60)
     .toLocaleUpperCase("tr-TR")
     .replaceAll("İ", "I")
     .replace(/(?<=\d)[-–—:]$/, "");
-  const courseName = boundedText(data.courseName).replace(
+  const courseName = boundedText(includeCourse ? data.courseName : undefined).replace(
     /^[-–—:]\s*(?=\p{L})/u,
     "",
   );
-  if (!courseCode) reviewFields.add("courseCode");
-  if (!courseName) reviewFields.add("courseName");
+  if (includeCourse) {
+    if (!courseCode) reviewFields.add("courseCode");
+    if (!courseName) reviewFields.add("courseName");
+  } else {
+    reviewFields.delete("courseCode");
+    reviewFields.delete("courseName");
+  }
   const pcMap =
     Array.isArray(data.pcMap) &&
     data.pcMap.length === questionCount &&
-    data.pcMap.every((pc) => typeof pc === "string" && /^PÇ[1-9]\d?$/.test(pc))
+    data.pcMap.every(validPcSet)
       ? (data.pcMap as ExamState["pcMap"])
       : undefined;
   if (!pcMap) reviewFields.add("pcMap");
@@ -263,15 +276,9 @@ export function normalizePaper(raw: unknown, questionCount = 5): ScanOutput {
       "Soru–PÇ eşleşmesi okunamadı veya belirsiz. Üstteki eşleşmeleri kâğıtla karşılaştırın.",
     );
   const calculated = sumScores(scores);
-  const written = parseScore(writtenTotal);
-  if (
-    calculated !== null &&
-    written !== null &&
-    Math.abs(calculated - written) > 0.001
-  ) {
-    warnings.push(
-      `Kâğıtta yazan toplam (${writtenTotal}) ile puanların toplamı (${calculated}) uyuşmuyor. Uyuşmazlığı fotoğrafla kontrol edin.`,
-    );
+  const mismatch = totalMismatchWarning(scores,writtenTotal);
+  if (mismatch) {
+    warnings.push(mismatch);
     // Arithmetic identifies a row-level inconsistency, not which score was
     // misread. Flag the total/checkpoint without labelling every score uncertain.
     reviewFields.add("writtenTotal");

@@ -4,9 +4,10 @@ import {
   approvalIssue, cellKeys, cellValue, confirmRow, editCell, emptyRow, MAX_PENDING, mergeReading,
   newSession, restoreSession, rowSignature, reconcileRoster, type CellKey, type ScanRow, type ScanSession,
 } from "./scan-session.ts";
-import { validPcCode, validQuestionCount, type ScanOutput } from "./exam.ts";
+import { validPcSet, validQuestionCount, type ScanOutput } from "./exam.ts";
 import { validateRosterStudents } from "./student-roster.ts";
-import { readerChoice } from "./reader-choice.ts";
+import { validateReaderChoice } from "./reader-choice.ts";
+import { MAX_PDF_PAGES, MAX_SCAN_IMAGE_BYTES, MAX_STORED_IMAGE_BYTES, validPdfName } from "./pdf-scan.ts";
 
 export type SharedSnapshot = { revision: number; examId: string; paused: boolean; session: ScanSession };
 export class SharedError extends Error {
@@ -51,7 +52,12 @@ export class SharedSessionStore {
   activeReading(now=Date.now()):boolean {
     return !!this.db.prepare("SELECT id FROM leases WHERE touched>=? LIMIT 1").get(now-15_000);
   }
-  mutate(input: unknown, photo?: Uint8Array): SharedSnapshot {
+  private reserveImageSpace(bytes: number, replacementId = "") {
+    const stored = this.db.prepare("SELECT COALESCE(SUM(length(bytes)),0) AS size FROM photos WHERE id<>?").get(replacementId) as { size: number };
+    if (stored.size + bytes > MAX_STORED_IMAGE_BYTES)
+      throw new SharedError("Bilgisayardaki 120 MB kaynak görüntü sınırı doldu. Excel’i alın ve yer açın.", 413);
+  }
+  mutate(input: unknown, sourceImages?: Uint8Array | Uint8Array[]): SharedSnapshot {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new SharedError("Geçersiz tablo işlemi.");
     const command = input as Record<string, unknown>;
     if (!uuid(command.opId) || !uuid(command.examId)) throw new SharedError("İşlem/sınav kimliği geçersiz.");
@@ -78,25 +84,49 @@ export class SharedSessionStore {
           break;
         }
         case "capture": {
-          let selectedReader;
-          try { selectedReader = readerChoice(command.reader); }
+          const photo = sourceImages instanceof Uint8Array ? sourceImages : undefined;
+          try { validateReaderChoice(command.reader); }
           catch (error) { throw new SharedError((error as Error).message); }
           if (!uuid(command.id) || !["single", "double"].includes(String(command.mode))) throw new SharedError("Tarama bilgisi geçersiz.");
           if(command.source!==undefined && !["camera","gallery"].includes(String(command.source))) throw new SharedError("Görüntü kaynağı geçersiz.");
-          if (!photo || !photo.length || photo.length > 25 * 1024 * 1024) throw new SharedError("Görüntü boyutu geçersiz.", 413);
+          if (!photo || !photo.length || photo.length > MAX_SCAN_IMAGE_BYTES) throw new SharedError("Görüntü boyutu geçersiz.", 413);
           if (row && row.status !== "error") {
             // Durable capture IDs make ambiguous network retries harmless.
             return state;
           }
           if (session.rows.filter(r => r.status === "queued" || r.status === "reading").length >= MAX_PENDING) throw new SharedError("Bilgisayar kuyruğu dolu; görüntü telefonda korunuyor.", 429);
           if (session.rows.length >= 2000 && !row) throw new SharedError("2000 satır sınırı doldu; Excel'i alın ve yeni sınava geçin.", 413);
-          const total = this.db.prepare("SELECT COALESCE(SUM(length(bytes)),0) AS size FROM photos WHERE id<>?").get(command.id) as { size: number };
-          if (total.size + photo.length > 120 * 1024 * 1024) throw new SharedError("Bilgisayardaki 120 MB fotoğraf sınırı doldu. Excel'i alın; gereksiz satırları kontrol ederek kaldırın.", 413);
+          this.reserveImageSpace(photo.length, command.id);
           this.db.prepare("INSERT OR REPLACE INTO photos VALUES(?,?)").run(command.id, photo);
-          if (row) { row.status = "queued"; row.error = undefined; row.hasPhoto = true; row.checkMode = command.mode as "single" | "double"; }
-          else session.rows.push(emptyRow(session.pcMap.length, command.id, command.mode as "single" | "double"));
-          session.rows.find(r=>r.id===command.id)!.captureSource=command.source === "gallery" ? "gallery" : "camera";
-          session.rows.find(r=>r.id===command.id)!.reader = selectedReader;
+          const capture = row ?? emptyRow(session.pcMap.length, command.id, command.mode as "single" | "double");
+          capture.status = "queued"; capture.error = undefined; capture.hasPhoto = true;
+          capture.checkMode = command.mode as "single" | "double";
+          capture.captureSource = command.source === "gallery" ? "gallery" : "camera";
+          capture.pdfPage = undefined;
+          capture.reader = "glm";
+          if (!row) session.rows.push(capture);
+          break;
+        }
+        case "capture-pdf": {
+          const { fileName, mode, questionCount } = command;
+          if (!validPdfName(fileName) || (mode !== "single" && mode !== "double")) throw new SharedError("PDF tarama bilgisi geçersiz.");
+          if (questionCount !== session.pcMap.length)
+            throw new SharedError("Soru sayısı değişti. Sınav ayarlarını kontrol edip PDF’yi yeniden yükleyin.", 409);
+          if (!Array.isArray(sourceImages) || sourceImages.length < 1 || sourceImages.length > MAX_PDF_PAGES
+            || sourceImages.some(image => !image.length || image.length > MAX_SCAN_IMAGE_BYTES))
+            throw new SharedError("PDF sayfa görüntüleri geçersiz.", 413);
+          if (session.rows.length + sourceImages.length > 2000)
+            throw new SharedError("Bu PDF ile 2000 satır sınırı aşılır. Excel’i alın ve yeni sınava geçin.", 413);
+          this.reserveImageSpace(sourceImages.reduce((total, image) => total + image.length, 0));
+          const insert = this.db.prepare("INSERT INTO photos VALUES(?,?)");
+          for (const [index, image] of sourceImages.entries()) {
+            const pageRow = emptyRow(session.pcMap.length, randomUUID(), mode);
+            pageRow.captureSource = "pdf";
+            pageRow.pdfPage = { fileName, page: index + 1, pageCount: sourceImages.length };
+            pageRow.reader = "glm";
+            insert.run(pageRow.id, image);
+            session.rows.push(pageRow);
+          }
           break;
         }
         case "manual":
@@ -150,7 +180,7 @@ export class SharedSessionStore {
           if (!["courseCode", "courseName", "pcMap"].includes(key)) throw new SharedError("Sınav ayarı geçersiz.");
           if (JSON.stringify(session[key]) !== JSON.stringify(command.previous)) throw new SharedError("Bu sınav ayarı diğer cihazda değişti; tekrar kontrol edin.", 409);
           if (key === "pcMap") {
-            if (!Array.isArray(command.value) || !validQuestionCount(command.value.length) || !command.value.every(validPcCode)
+            if (!Array.isArray(command.value) || !validQuestionCount(command.value.length) || !command.value.every(validPcSet)
               || (session.rows.length && command.value.length !== session.pcMap.length)) throw new SharedError("Soru sayısı/PÇ eşleşmesi geçersiz.");
             session.pcMap = command.value;
           } else {
@@ -203,7 +233,7 @@ export class SharedSessionStore {
       const state = this.snapshot(), row = state.session.rows.find(r => r.id === id);
       if (!row || row.status !== "reading") return;
       state.session.rows = state.session.rows.map(r => r.id !== id ? r : output
-        ? reconcileRoster(mergeReading(r, output), state.session.roster) : { ...r, status: "error", error: error || "Okuma başarısız." });
+        ? reconcileRoster({ ...mergeReading(r, output), reader: "glm" }, state.session.roster) : { ...r, status: "error", error: error || "Okuma başarısız." });
       this.db.prepare("DELETE FROM leases WHERE id=? AND token=?").run(id, token);
       this.save(state);
     });

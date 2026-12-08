@@ -2,10 +2,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cellKeys, cellValue, editCell, newSession, type CellKey, type ScanRow, type ScanSession } from "@/lib/scan-session";
 import type { SharedSnapshot } from "@/lib/shared-session";
-import { getSharedSnapshot, sharedCommand, uploadCapture } from "@/lib/shared-client";
+import { getSharedSnapshot, sharedCommand, uploadCapture, uploadPdfScan } from "@/lib/shared-client";
 import { pendingCaptures, removeCapture, saveCapture, type CaptureUpload } from "@/lib/capture-outbox";
 import type { CheckMode } from "@/lib/reader-contract";
-import type { ReaderChoice } from "@/lib/reader-choice";
 
 export function useSharedScan() {
   const [session, setSession] = useState<ScanSession>(newSession), sessionRef = useRef(session);
@@ -92,12 +91,17 @@ export function useSharedScan() {
     void upload();
     return () => { disposed = true; clearTimeout(timer); };
   }, [apply, uploadTick]);
-  const capture = async (blob: Blob, mode: CheckMode, replacementId?: string, source: "camera" | "gallery" = "camera", reader: ReaderChoice = "glm") => {
+  const capture = async (blob: Blob, mode: CheckMode, replacementId?: string, source: "camera" | "gallery" = "camera") => {
     if (!base.current || !ready) throw new Error("Bilgisayardaki ortak tablo hazır değil.");
     if (!blob.size || blob.size > 25 * 1024 * 1024) throw new Error("Görüntü boş veya 25 MB sınırını aşıyor.");
-    const job: CaptureUpload = { id: replacementId || crypto.randomUUID(), opId: crypto.randomUUID(), examId: base.current.examId, mode, reader, source, blob, created: Date.now() };
+    const job: CaptureUpload = { id: replacementId || crypto.randomUUID(), opId: crypto.randomUUID(), examId: base.current.examId, mode, source, blob, created: Date.now() };
     await saveCapture(job);
     if (alive.current) { setUploads(value => value + 1); setUploadTick(value => value + 1); }
+  };
+  const importPdf = async (file: File, opId: string, examId: string, mode: CheckMode) => {
+    if (!base.current || !ready) throw new Error("Bilgisayardaki ortak tablo hazır değil.");
+    if (base.current.examId !== examId) throw new Error("Aktif sınav değişti. PDF’yi yeniden seçin.");
+    apply(await uploadPdfScan(file, opId, examId, mode, base.current.session.pcMap.length));
   };
   const updateRow = (id: string, update: (row: ScanRow) => ScanRow) => {
     const row = sessionRef.current.rows.find(value => value.id === id);
@@ -113,6 +117,6 @@ export function useSharedScan() {
       void command({ action: "meta", key, value, previous: sessionRef.current[key as keyof ScanSession] }, true).catch(() => undefined);
   };
   return { session, sessionRef, ready, connected: ready && !connectionError,
-    error: [connectionError, uploadError, commandError].filter(Boolean).join(" "), paused, uploads, writing, lastTransferMs, command, capture, updateRow, updateMeta,
+    error: [connectionError, uploadError, commandError].filter(Boolean).join(" "), paused, uploads, writing, lastTransferMs, command, capture, importPdf, updateRow, updateMeta,
     snapshot: () => base.current };
 }

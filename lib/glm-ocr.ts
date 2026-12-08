@@ -1,6 +1,6 @@
 import { normalizePaper, parseScore, sumScores } from "./reader-contract.ts";
-import type { ScanOutput } from "./exam.ts";
-import type { PreparedPaper } from "./paper-preparation.ts";
+import { parsePcSet, type ScanOutput } from "./exam.ts";
+import { strengthenScanInk, type PreparedPaper } from "./paper-preparation.ts";
 import { refineConfusableScores, refineExcessScores } from "./score-refinement.ts";
 
 export function ocrText(raw: string): string {
@@ -9,12 +9,21 @@ export function ocrText(raw: string): string {
     .replace(/&#(\d+);/g, (_, n) => Number(n) <= 0x10ffff ? String.fromCodePoint(Number(n)) : "")
     .replace(/^```[^\n]*\n|\n```$/g, "").trim();
 }
+/** A written-total view: the first line, without its printed label. A total
+ * the teacher wrote twice ("98 98") is one value; differing numbers stay. */
+export function totalText(raw: string): string {
+  const line = ocrText(raw).split(/\r?\n/).map(value => value.trim()).find(Boolean) ?? "";
+  const value = line.replace(/^Not\s*[:：]?\s*/iu, "").trim();
+  const tokens = value.split(/\s+/);
+  return tokens.length > 1 && tokens.every(token => token === tokens[0]) && /^\d{1,3}$/.test(tokens[0])
+    ? tokens[0] : value;
+}
 export function identityText(raw: string, field: "fullName" | "studentNumber"): string {
   // Strip only the field's printed label at the start, including observed OCR
   // label variants. Never remove letters embedded in handwritten numbers.
   const label = field === "studentNumber"
     ? /^\s*(?:Ö[ğg]renci\s*)?Numara(?:s[ıi]|r)?\s*[:|]?\s*(?=\d)/iu
-    : /^\s*Ad[ıi]\s*Soyad[ıi]?(?:\s*[:|]\s*|\s+)/iu;
+    : /^\s*Ad[ıi]\s*Soyad[ıi]?(?:\s*[:|]\s*|\s+|$)/iu;
   const text = ocrText(raw).normalize("NFC").replace(label, "");
   const value = field === "studentNumber" ? text.replace(/\s+/g, "") : text.replace(/\s+/g, " ");
   // Do not turn a repeating/hallucinated number into a plausible prefix.
@@ -40,14 +49,17 @@ function tableRows(raw: string): string[][] {
 export function parseGlmScores(raw: string, count: number, measuredGrid = false) {
   const rows = tableRows(raw);
   const header = rows.find(row => row.some(cell => /\(?S\d+\)?\s*[-–]?\s*P\s*[ÇC]/iu.test(cell)));
-  let scoreRow = rows.find(row => /^Puan\s*:?$/iu.test(row[0] || ""));
+  // Templates label this row "Puan:" or with a qualifier, e.g. "Öğrencinin Puan:".
+  let scoreRow = rows.find(row => /^(?:\p{L}+\s+)?Puan\s*[:：]?$/iu.test(row[0] || ""));
   const totalRow = rows.find(row => /^Not\s*:?$/iu.test(row[0] || ""));
   const uncertainFields: string[] = [];
   const pcMap = Array<string>(count).fill("");
   if (header?.length === count + 1) {
     for (let i = 0; i < count; i++) {
-      const match = header[i + 1].match(/^\(?\s*S(\d+)\s*\)?\s*[-–]?\s*P\s*[ÇC]\s*(\d{1,2})\s*$/iu);
-      if (match && Number(match[1]) === i + 1 && Number(match[2]) > 0) pcMap[i] = `PÇ${Number(match[2])}`;
+      // A header may name several outcomes ("S3-PÇ1,PÇ3"). A trailing "-20"
+      // is the question's printed maximum, not part of the PÇ list.
+      const match = header[i + 1].match(/^\(?\s*S(\d+)\s*\)?\s*[-–]?\s*(P\s*[ÇC]\s*\d{1,2}(?:\s*[,+]\s*P\s*[ÇC]\s*\d{1,2})*)\s*(?:[-–]\s*\d{1,3}\s*)?$/iu);
+      if (match && Number(match[1]) === i + 1) pcMap[i] = parsePcSet(match[2]) ?? "";
     }
   }
   // Observed OCR typos in the printed Puan label must not discard correctly
@@ -97,13 +109,14 @@ export function parseGlmDocument(raw: string, count: number): ScanOutput {
   const orderedHeaders = [...ocrText(raw).matchAll(/\(?S(\d+)\)?\s*[-–]?\s*P\s*[ÇC]\s*(\d{1,2})/giu)];
   const hasOrderedHeaders = orderedHeaders.length === count
     && orderedHeaders.every((match, i) => Number(match[1]) === i + 1 && Number(match[2]) > 0);
-  const scoreLabel = hasOrderedHeaders ? /^P(?:uan|oan|unan)(?:\s*[:：]|\s|$)/iu : /^Puan(?:\s*[:：]|\s|$)/iu;
+  const scoreLabel = hasOrderedHeaders ? /^(?:\p{L}+\s+)?P(?:uan|oan|unan)(?:\s*[:：]|\s|$)/iu
+    : /^(?:\p{L}+\s+)?Puan(?:\s*[:：]|\s|$)/iu;
   const scoreStarts = lines.flatMap((line, i) => scoreLabel.test(line) ? [i] : []);
   if (numbers.scores.every(value => !value) && scoreStarts.length === 1) {
     const start = scoreStarts[0];
     const end = lines.findIndex((line, i) => i > start && /^Not\b\s*[:：]?/iu.test(line));
     if (end > start) {
-      const tokens = [lines[start].replace(/^P(?:uan|oan|unan)\s*[:：]?\s*/iu, ""), ...lines.slice(start + 1, end)]
+      const tokens = [lines[start].replace(/^(?:\p{L}+\s+)?P(?:uan|oan|unan)\s*[:：]?\s*/iu, ""), ...lines.slice(start + 1, end)]
         .join(" ").trim().split(/\s+/).filter(Boolean);
       if (tokens.length === count) numbers.scores = tokens;
     }
@@ -114,9 +127,11 @@ export function parseGlmDocument(raw: string, count: number): ScanOutput {
   });
   if (!numbers.writtenTotal && totals.length === 1) numbers.writtenTotal = totals[0];
   if (numbers.pcMap.some(value => !value)) {
-    const headers = [...ocrText(raw).matchAll(/\(?S(\d+)\)?\s*[-–]?\s*P\s*[ÇC]\s*(\d{1,2})/giu)];
-    if (headers.length === count && headers.every((match, i) => Number(match[1]) === i + 1 && Number(match[2]) > 0))
-      numbers.pcMap = headers.map(match => `PÇ${Number(match[2])}`);
+    // Plain-text headers may also list several outcomes ("S3-PÇ1, PÇ3-10").
+    const headers = [...ocrText(raw).matchAll(/\(?S(\d+)\)?\s*[-–]?\s*(P\s*[ÇC]\s*\d{1,2}(?:\s*[,+]\s*P\s*[ÇC]\s*\d{1,2})*)/giu)];
+    const sets = headers.map(match => parsePcSet(match[2]));
+    if (headers.length === count && headers.every((match, i) => Number(match[1]) === i + 1) && sets.every(Boolean))
+      numbers.pcMap = sets as string[];
   }
   const cleanNumber = (value: string, key: string) => {
     if (parseScore(value) !== null) return value;
@@ -145,16 +160,66 @@ export function parseGlmDocument(raw: string, count: number): ScanOutput {
     "Serbest fotoğraf: alanlar tam sayfa okumasından bulundu. Sabit hücre kırpımıyla ek kontrol yapılamadı; sonuçları kaynak fotoğrafla karşılaştırın."] };
 }
 
+/** Recheck PDF grades while keeping populated question scores available for teacher review. */
+export async function verifyPdfGrades(first: ScanOutput, paper: PreparedPaper,
+  read: (image: string, tokens: number) => Promise<string>, signal: AbortSignal): Promise<ScanOutput> {
+  const sum = sumScores(first.scores), written = parseScore(first.writtenTotal);
+  if (!paper.pdfGrades || signal.aborted || (sum !== null && sum <= 100 && sum === written)) return first;
+
+  const count = first.scores.length;
+  const raw = await read(paper.pdfGrades.table, Math.max(350, count * 32 + 140));
+  const table = parseGlmScores(raw, count, true), document = parseGlmDocument(raw, count);
+  const scores = [...first.scores], alternatives = { ...first.alternatives }, review = new Set(first.reviewFields);
+  let disagreement = false;
+  const compare = (field: string, initial: string, reads: string[]) => {
+    const value = parseScore(initial);
+    const candidates = reads.filter(reading => parseScore(reading) !== null);
+    if (candidates.some(reading => parseScore(reading) !== value)) {
+      disagreement = true;
+      alternatives[field] = [...new Set([initial, ...(alternatives[field] || []), ...candidates].filter(Boolean))];
+      review.add(field);
+    }
+    return candidates.find((candidate, i) => candidates.slice(i + 1).some(other => parseScore(other) === parseScore(candidate))) || initial;
+  };
+
+  const tableTotal = parseScore(table.writtenTotal) !== null ? table.writtenTotal : document.writtenTotal;
+  const readTotal = async (image: string) => totalText(await read(image, 32));
+  const { writtenTotal: enhancedTotal, ink } = paper.pdfGrades;
+  const detail = signal.aborted ? "" : await readTotal(enhancedTotal);
+  const totalReads = [tableTotal, detail];
+  if (ink && ink !== enhancedTotal && ink !== paper.totalImage && !signal.aborted)
+    totalReads.push(await readTotal(ink));
+  // When the table and enhanced detail disagree, check a separately framed color view.
+  if (totalReads.some(value => parseScore(value) !== null && parseScore(value) !== written
+    && totalReads.filter(other => parseScore(other) === parseScore(value)).length === 1)
+    && paper.totalImage && paper.totalImage !== enhancedTotal && !signal.aborted) totalReads.push(await readTotal(paper.totalImage));
+  const writtenTotal = compare("writtenTotal", first.writtenTotal, totalReads);
+
+  const differences = scores.flatMap((score, index) => {
+    const cell = paper.scoreCells?.[index];
+    const candidate = parseScore(table.scores[index]) !== null ? table.scores[index] : document.scores[index];
+    return cell && parseScore(candidate) !== null && parseScore(candidate) !== parseScore(score) ? [{ index, cell, candidate }] : [];
+  }).slice(0, 6);
+  for (const { index, cell, candidate } of differences) {
+    if (signal.aborted) break;
+    const detail = ocrText(await read(await strengthenScanInk(cell.color, "detail"), 32)).replace(/^Puan\s*[:：]?\s*/iu, "").trim();
+    const verified = compare(`s${index + 1}`, scores[index], [candidate, detail]);
+    if (parseScore(scores[index]) === null) scores[index] = verified;
+  }
+  if (!disagreement) return first;
+  return { ...first, scores, writtenTotal, alternatives, reviewFields: [...review],
+    warnings: [...(first.warnings || []), "PDF puanları ve yazılı not ayrı görüntülerle kontrol edildi. Farklı okumaları ilgili alanlardaki alternatiflerde görebilirsiniz."] };
+}
+
 /** Native OCR has no calibrated field confidence. Keep genuine crop disagreements. */
 export async function readGlmRegions(
   paper: PreparedPaper,
   count: number,
   read: (image: string, prompt: "Text Recognition:" | "Table Recognition:", maxTokens?: number) => Promise<string>,
-  verifyScore?: (image: string) => Promise<string>,
   detailed = true,
 ): Promise<ScanOutput> {
   if (!paper.regions || !paper.identity)
-    return parseGlmDocument(await read(paper.documentImage || paper.image, "Text Recognition:", Math.max(1800, count * 70 + 900)), count);
+    throw new Error("Ad soyad, öğrenci numarası ve puan tablosu algılanamadı.");
   let tableText = "";
   try { tableText = await read(paper.regions.scores, "Table Recognition:"); }
   catch (error) {
@@ -227,7 +292,7 @@ export async function readGlmRegions(
         if (error && typeof error === "object" && "status" in error && error.status === 502) return "";
         throw error;
       }
-    }, verifyScore, consistentTotal ? rowReadings : undefined)
+    }, consistentTotal ? rowReadings : undefined)
     : { scores: numbers.scores, alternatives: {}, reviewFields: [], warnings: [] };
   numbers.scores = scoreCheck.scores;
   Object.assign(alternatives, scoreCheck.alternatives);
@@ -261,7 +326,6 @@ export async function readGlmRegions(
   // read is a fallback only; numeric disagreements still require review.
   const studentNumber = selectIdentity(numberZoom, numberLabelled, "studentNumber")
     || (!detailed ? numberZoom || numberLabelled : "");
-  const course = parseGlmCourse(await read(paper.regions.course, "Text Recognition:"));
   for (const [key, a, b] of [["fullName", nameZoom, nameLabelled], ["studentNumber", numberLabelled, numberZoom]]) {
     if (a.toLocaleLowerCase("tr-TR") !== b.toLocaleLowerCase("tr-TR")) {
       uncertain.add(key);
@@ -284,7 +348,7 @@ export async function readGlmRegions(
     reject("writtenTotal", numbers.writtenTotal);
     if (detailed) numbers.writtenTotal = "";
   }
-  const output = normalizePaper({ fullName, studentNumber, ...numbers, ...course, uncertainFields: [...uncertain] }, count);
+  const output = normalizePaper({ fullName, studentNumber, ...numbers, uncertainFields: [...uncertain] }, count, false);
   return { ...output, alternatives, readingStrategy: "regions",
     warnings: [...(output.warnings || []), ...(alternatives.fullName || alternatives.studentNumber
       ? ["İsim/numaranın hücre ve etiketli kırpım okumaları farklı veya eksik. Alternatifleri fotoğrafla kontrol edin; isim/numara hiçbir listeyle tamamlanmadı."] : []),

@@ -1,14 +1,15 @@
 import {
   DEFAULT_EXAM,
-  validPcCode,
+  validPcSet,
   validQuestionCount,
   type ExamState,
   type WorkbookExam,
-  type PcCode,
+  type PcSet,
   type ScanOutput,
 } from "./exam.ts";
 import { parseScore, sumScores, type CheckMode } from "./reader-contract.ts";
-import type { ReaderChoice } from "./reader-choice.ts";
+import { isReaderChoice, type ReaderChoice } from "./reader-choice.ts";
+import { isPdfPageSource, type PdfPageSource } from "./pdf-scan.ts";
 import { matchRoster, validateRosterStudents, type StudentRoster } from "./student-roster.ts";
 
 export type CellKey =
@@ -25,7 +26,8 @@ export type ScanRow = {
   confirmed: CellKey[];
   checkMode: CheckMode;
   reader?: ReaderChoice;
-  captureSource?: "camera" | "gallery";
+  captureSource?: "camera" | "gallery" | "pdf";
+  pdfPage?: PdfPageSource;
   error?: string;
   hasPhoto: boolean;
   metadataApproval?: string;
@@ -36,7 +38,7 @@ export type ScanSession = {
   version: 2;
   courseCode: string;
   courseName: string;
-  pcMap: PcCode[];
+  pcMap: PcSet[];
   rows: ScanRow[];
 };
 export const rowSignature = (row: ScanRow, session: ScanSession) =>
@@ -226,35 +228,16 @@ export function cellState(
       "Okuyucu şüphe bildirmedi. Ölçülmüş güven oranı veya doğruluk garantisi değildir.",
   };
 }
-const canonical = (value: string) =>
-  value.trim().toLocaleUpperCase("tr-TR").replaceAll("İ", "I");
 export function metadataWarnings(session: ScanSession, row: ScanRow): string[] {
   if (row.status !== "done" || !row.hasPhoto) return [];
   const d = row.draft,
     warnings: string[] = [];
-  if (
-    !d.courseCode ||
-    canonical(d.courseCode) !== canonical(session.courseCode)
-  )
-    warnings.push(
-      `Ders kodu: ${d.courseCode || "okunamadı"} (aktif: ${session.courseCode || "boş"})`,
-    );
-  if (
-    !d.courseName ||
-    canonical(d.courseName) !== canonical(session.courseName)
-  )
-    warnings.push(
-      `Ders adı: ${d.courseName || "okunamadı"} (aktif: ${session.courseName || "boş"})`,
-    );
   if (!d.pcMap || JSON.stringify(d.pcMap) !== JSON.stringify(session.pcMap))
     warnings.push(
       `PÇ eşleşmesi: ${d.pcMap?.join(", ") || "okunamadı"} (aktif: ${session.pcMap.join(", ")})`,
     );
-  for (const [key, label] of [["courseCode", "Ders kodu"], ["courseName", "Ders adı"], ["pcMap", "PÇ eşleşmesi"]])
-    if (d.reviewFields?.includes(key) && !warnings.some(warning => warning.startsWith(`${label}:`)))
-      warnings.push(
-        `${label}: fotoğrafla kontrol edin.${d.alternatives?.[key]?.length ? ` Alternatifler: ${d.alternatives[key].join(" / ")}` : ""}`,
-      );
+  else if (d.reviewFields?.includes("pcMap"))
+    warnings.push(`PÇ eşleşmesi: fotoğrafla kontrol edin.${d.alternatives?.pcMap?.length ? ` Alternatifler: ${d.alternatives.pcMap.join(" / ")}` : ""}`);
   return warnings;
 }
 export function metadataSignature(session: ScanSession, row: ScanRow) {
@@ -273,11 +256,9 @@ export function confirmRow(session: ScanSession, row: ScanRow): ScanRow {
 export function exportIssues(session: ScanSession): string[] {
   if (
     !validQuestionCount(session.pcMap.length) ||
-    !session.pcMap.every(validPcCode) ||
-    !session.courseCode.trim() ||
-    !session.courseName.trim()
+    !session.pcMap.every(validPcSet)
   )
-    return ["Sınav bilgileri ve PÇ eşleşmeleri geçerli olmalı."];
+    return ["PÇ eşleşmeleri geçerli olmalı."];
   return session.rows.flatMap((row, index) => {
     if (row.status !== "done")
       return [`${index + 1}. satırın okuması tamamlanmadı.`];
@@ -289,7 +270,7 @@ export function exportIssues(session: ScanSession): string[] {
       row.metadataApproval !== metadataSignature(session, row);
     return unresolved.length || metadata
       ? [
-          `${index + 1}. satır kontrol bekliyor${unresolved.length ? ` (${unresolved.join(", ")})` : " (ders/PÇ)"}.`,
+          `${index + 1}. satır kontrol bekliyor${unresolved.length ? ` (${unresolved.join(", ")})` : " (PÇ)"}.`,
         ]
       : [];
   });
@@ -322,7 +303,7 @@ export function restoreSession(raw: unknown, resumeReading = true): ScanSession 
     typeof value.courseName !== "string" ||
     !Array.isArray(value.pcMap) ||
     !validQuestionCount(value.pcMap.length) ||
-    !value.pcMap.every(validPcCode) ||
+    !value.pcMap.every(validPcSet) ||
     !Array.isArray(value.rows)
   )
     throw new Error("Kayıt biçimi geçersiz; mevcut kayıt silinmedi.");
@@ -340,8 +321,9 @@ export function restoreSession(raw: unknown, resumeReading = true): ScanSession 
       typeof row.createdAt !== "string" ||
       !["queued", "reading", "done", "error"].includes(row.status) ||
       !["single", "double"].includes(row.checkMode) ||
-      (row.reader !== undefined && row.reader !== "glm" && row.reader !== "qwen") ||
-      (row.captureSource!==undefined && !["camera","gallery"].includes(row.captureSource)) ||
+      (row.reader !== undefined && !isReaderChoice(row.reader)) ||
+      (row.captureSource !== undefined && !["camera", "gallery", "pdf"].includes(row.captureSource)) ||
+      (row.captureSource === "pdf" && !isPdfPageSource(row.pdfPage)) ||
       typeof row.hasPhoto !== "boolean" ||
       !Array.isArray(row.edited) ||
       !Array.isArray(row.confirmed) ||
@@ -379,7 +361,7 @@ export function restoreSession(raw: unknown, resumeReading = true): ScanSession 
       (d.pcMap !== undefined &&
         (!Array.isArray(d.pcMap) ||
           d.pcMap.length !== value.pcMap.length ||
-          !d.pcMap.every(validPcCode))) ||
+          !d.pcMap.every(validPcSet))) ||
       [
         d.courseCode,
         d.courseName,
@@ -406,7 +388,7 @@ export function migrateLegacy(raw: unknown): ScanSession {
     typeof old.courseName !== "string" ||
     !Array.isArray(old.pcMap) ||
     !validQuestionCount(old.pcMap.length) ||
-    !old.pcMap.every(validPcCode) ||
+    !old.pcMap.every(validPcSet) ||
     !Array.isArray(old.results)
   )
     throw new Error("Önceki kayıt açılamadı; silinmedi.");

@@ -6,14 +6,14 @@ import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { GLM_MODEL } from "../lib/reader-choice.ts";
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runtimeRoot = join(projectRoot, "work", "reader");
 const version = "v0.35.0";
 const archiveName = "ollama-windows-amd64.zip";
 const archiveDigest = "d6f7d3dd4f5d013553a78c1e78b2521fcf41d43dd2863e4596cdc046fe6036db";
-export const readerModel = process.env.SCANEXAM_MODEL || "glm-ocr-eot:q8_0";
-if (/cloud/i.test(readerModel)) throw new Error("Yalnızca yerel modeller kullanılabilir.");
+export const readerModel = GLM_MODEL;
 const configuredUrl = new URL(process.env.SCANEXAM_READER_URL || "http://127.0.0.1:11435");
 if (configuredUrl.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(configuredUrl.hostname) || configuredUrl.username || configuredUrl.password) {
   throw new Error("Okuyucu adresi yerel bilgisayarı göstermeli.");
@@ -88,9 +88,7 @@ export async function startReader() {
     windowsHide: true,
     stdio: ["ignore", log, log],
     env: { ...process.env, OLLAMA_HOST: url.host, OLLAMA_MODELS: join(runtimeRoot, "models"),
-      // Native OCR and the name-language checker can stay resident together.
-      // Requests remain sequential; the local engine manages available memory.
-      OLLAMA_NO_CLOUD: "true", OLLAMA_NUM_PARALLEL: "1", OLLAMA_MAX_LOADED_MODELS: "2", OLLAMA_CONTEXT_LENGTH: "4096" },
+      OLLAMA_NO_CLOUD: "true", OLLAMA_NUM_PARALLEL: "1", OLLAMA_MAX_LOADED_MODELS: "1", OLLAMA_CONTEXT_LENGTH: "4096" },
   });
   closeSync(log);
   child.unref();

@@ -5,12 +5,11 @@ import os from "node:os";
 import { prepareServerPaper } from "../../lib/paper-preparation.ts";
 import { readLocalPaper, warmLocalReader } from "../../lib/local-reader.ts";
 import { compareFields, summarize } from "./core.mjs";
-import { projectRoot, readerUrl } from "../runtime.mjs";
+import { projectRoot, readerModel, readerUrl } from "../runtime.mjs";
 
 const args = process.argv.slice(2), flag = (name, fallback) => args.includes(name) ? args[args.indexOf(name) + 1] : fallback;
 const output = resolve(flag("--output", join(projectRoot, "work/benchmark", `glm-production-${Date.now()}.json`)));
 if (existsSync(output)) throw new Error("Result already exists; choose a new output.");
-process.env.SCANEXAM_MODEL = "glm-ocr-eot:q8_0";
 const usePrepared = args.includes("--prepared");
 const disableTotalRetry = args.includes("--disable-total-retry");
 const sourceDirectory = flag("--source-dir", undefined);
@@ -24,7 +23,7 @@ for (const item of manifest.cases) {
     throw new Error("Cases need unique IDs and matching 1–30 score/PÇ labels.");
   ids.add(item.id);
 }
-const report = { model: process.env.SCANEXAM_MODEL, started: new Date().toISOString(),
+const report = { model: readerModel, started: new Date().toISOString(),
   manifestPath,
   totalRetry: !disableTotalRetry,
   hardware: { cpu: os.cpus()[0].model, cores: os.cpus().length, ramBytes: os.totalmem() },
@@ -43,12 +42,12 @@ for (const item of manifest.cases) {
     const paper = await prepareServerPaper(await readFile(path), item.expected.scores.length);
     // Benchmark control only: production has no switch to drop this check.
     if (disableTotalRetry) { delete paper.totalImage; delete paper.totalContrastImage; }
-    prediction = await readLocalPaper(paper.image, "single", new AbortController().signal, paper.regions, paper.compactImage, item.expected.scores.length, paper);
+    prediction = await readLocalPaper(paper.image, "single", new AbortController().signal, item.expected.scores.length, paper);
   } catch (cause) { error = cause.message; }
   const ps = await (await fetch(`${readerUrl}/api/ps`)).json();
   const record = { caseId: item.id, questionCount: item.expected.scores.length,
     cold: report.coldModel && report.records.length === 0, elapsedMs: performance.now() - started, prediction, error,
-    vramBytes: ps.models?.find(model => model.name === process.env.SCANEXAM_MODEL)?.size_vram,
+    vramBytes: ps.models?.find(model => model.name === readerModel)?.size_vram,
     fields: compareFields(item.expected, prediction, item.excludedFields) };
   report.records.push(record); report.summary = summarize(report.records);
   await writeFile(output, JSON.stringify(report, null, 2));

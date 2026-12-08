@@ -1,13 +1,15 @@
-export type ReaderChoice = "glm" | "qwen";
-export const QWEN_MODEL = "qwen3.5:9b-q8_0";
-export const READER_CHOICES = [
-  { value: "glm", label: "GLM-OCR" },
-  { value: "qwen", label: "Qwen3.5-9B" },
-] as const;
+export const GLM_MODEL = "glm-ocr-eot:q8_0";
+export const GLM_LABEL = "GLM-OCR";
 
-/** Older captures retain their original OCR path. Never accept arbitrary models. */
-export function readerChoice(value: unknown): ReaderChoice {
-  if (value === undefined || value === "glm") return "glm";
-  if (value === "qwen") return "qwen";
-  throw new Error("Okuma modeli geçersiz; GLM-OCR veya Qwen seçin.");
+// Keep the provenance of completed readings and accept queued captures from
+// browser versions that still send an older reader identifier.
+export const READER_LABELS = { glm: GLM_LABEL, qwen: "Qwen3.5-9B", nemotron: "NVIDIA Nemotron Parse 2.0" } as const;
+export type ReaderChoice = keyof typeof READER_LABELS;
+
+export function isReaderChoice(value: unknown): value is ReaderChoice {
+  return typeof value === "string" && Object.hasOwn(READER_LABELS, value);
+}
+
+export function validateReaderChoice(value: unknown): void {
+  if (value !== undefined && !isReaderChoice(value)) throw new Error("Okuma modeli geçersiz.");
 }

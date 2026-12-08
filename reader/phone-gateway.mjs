@@ -132,7 +132,8 @@ export function createPhoneGateway({ password }) {
       response.on("error", () => res.destroy());
       response.pipe(res);
     });
-    proxy.setTimeout(30_000, () => proxy.destroy(new Error("Bağlantı zaman aşımı.")));
+    const uploadingPdf = req.method === "POST" && url.pathname === "/api/shared" && url.searchParams.get("action") === "pdf";
+    proxy.setTimeout(uploadingPdf ? 110_000 : 30_000, () => proxy.destroy(new Error("Bağlantı zaman aşımı.")));
     proxy.on("error", () => { if (!res.headersSent) json(res, 502, { error: "Yerel uygulamaya ulaşılamıyor." }); else res.destroy(); });
     req.on("aborted", () => proxy.destroy());
     res.on("close", () => { if (!res.writableFinished) proxy.destroy(); });

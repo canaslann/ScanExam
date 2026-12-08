@@ -37,7 +37,7 @@ export function validateRosterStudents(input: unknown): RosterStudent[] {
 }
 
 /** Bounded edit distance; no student-specific rules or digit replacement map. */
-function distance(a: string, b: string, limit: number): number {
+export function boundedEditDistance(a: string, b: string, limit: number): number {
   if (a === b) return 0;
   if (Math.abs(a.length - b.length) > limit) return limit + 1;
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -55,7 +55,7 @@ function distance(a: string, b: string, limit: number): number {
 function similarity(a: string, b: string, minimum = .4): number {
   if (!a || !b) return 0;
   const length = Math.max(a.length, b.length), limit = Math.floor(length * (1 - minimum));
-  const edits = distance(a, b, limit);
+  const edits = boundedEditDistance(a, b, limit);
   return edits > limit ? 0 : 1 - edits / length;
 }
 type Candidate = { student: RosterStudent; number: number; name: number; score: number };

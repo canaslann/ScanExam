@@ -188,15 +188,17 @@ test("metadata changes invalidate mismatch approvals, without changing OCR resul
   assert.deepEqual(session.rows[0].draft.pcMap, ["PÇ12", "PÇ12", "PÇ12"]);
 });
 
-test("metadata review lists each missing or uncertain field once using Turkish labels", () => {
+test("template review checks PÇ mapping and permits blank course metadata", () => {
   const session = sessionWith(3, { courseCode: "", courseName: "", uncertainFields: ["courseCode", "courseName", "pcMap"] });
   const warnings = metadataWarnings(session, session.rows[0]);
-  assert.equal(warnings.filter(w => w.startsWith("Ders kodu:")).length, 1);
-  assert.equal(warnings.filter(w => w.startsWith("Ders adı:")).length, 1);
-  assert.equal(warnings.filter(w => w.startsWith("PÇ eşleşmesi:")).length, 1);
-  assert.ok(warnings.every(w => !/courseCode|courseName|pcMap/.test(w)));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^PÇ eşleşmesi:/);
   const noPhoto = { ...session.rows[0], hasPhoto: false };
   assert.deepEqual(metadataWarnings(session, noPhoto), []);
+  session.courseCode = "";
+  session.courseName = "";
+  session.rows[0] = confirmRow(session, session.rows[0]);
+  assert.deepEqual(exportIssues(session), []);
 });
 
 test("reviewing an errored row displays its actual error instead of saying it is still reading", () => {

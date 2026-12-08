@@ -14,6 +14,33 @@ export function validQuestionCount(value: unknown): value is number {
 export function validPcCode(value: unknown): value is PcCode {
   return typeof value === "string" && /^PÇ[1-9]\d?$/.test(value);
 }
+/** A question's PÇ outcomes: one code ("PÇ2") or several joined in
+ * ascending order without repeats ("PÇ1+PÇ3"). */
+export type PcSet = `PÇ${string}`;
+export const MAX_PCS_PER_QUESTION = 10;
+export function pcCodes(set: string): PcCode[] {
+  return set.split("+") as PcCode[];
+}
+export function validPcSet(value: unknown): value is PcSet {
+  if (typeof value !== "string") return false;
+  const codes = value.split("+");
+  return codes.length <= MAX_PCS_PER_QUESTION && codes.every(validPcCode)
+    && codes.every((code, i) => i === 0 || Number(code.slice(2)) > Number(codes[i - 1].slice(2)));
+}
+/** Accept a teacher's or a printed header's spelling: "3", "1, 3", "PÇ1+PÇ3",
+ * "PC1 PC3". Returns the canonical set or null when any part is invalid. */
+export function parsePcSet(text: string): PcSet | null {
+  const parts = text.trim().split(/\s*[,+;/\s]\s*/u).filter(Boolean);
+  if (!parts.length) return null;
+  const numbers: number[] = [];
+  for (const part of parts) {
+    const match = part.match(/^(?:P\s*[ÇC]\s*)?(\d{1,2})$/iu);
+    if (!match || Number(match[1]) < 1) return null;
+    numbers.push(Number(match[1]));
+  }
+  const set = [...new Set(numbers)].sort((a, b) => a - b).map(n => `PÇ${n}`).join("+");
+  return validPcSet(set) ? set as PcSet : null;
+}
 
 export type StudentResult = {
   id: string;
@@ -29,7 +56,7 @@ export type StudentResult = {
 export type ExamState = {
   courseCode: string;
   courseName: string;
-  pcMap: PcCode[];
+  pcMap: PcSet[];
   results: StudentResult[];
 };
 
@@ -88,12 +115,10 @@ export function pcTotals(
   map: ExamState["pcMap"],
 ) {
   const totals: Partial<Record<PcCode, number>> = {};
-  map.forEach((pc) => {
-    totals[pc] = 0;
-  });
+  map.forEach((set) => pcCodes(set).forEach(pc => { totals[pc] = 0; }));
+  // A question related to several outcomes counts fully toward each of them.
   scores.forEach((score, index) => {
-    const pc = map[index];
-    if (pc) totals[pc] = (totals[pc] || 0) + score;
+    if (map[index]) for (const pc of pcCodes(map[index])) totals[pc] = (totals[pc] || 0) + score;
   });
   return totals;
 }
@@ -120,7 +145,7 @@ function safeFilename(value: string) {
 export function createExamWorkbook(exam: WorkbookExam) {
   if (
     !validQuestionCount(exam.pcMap.length) ||
-    !exam.pcMap.every(validPcCode) ||
+    !exam.pcMap.every(validPcSet) ||
     exam.results.some(
       (row) =>
         row.scores.length !== exam.pcMap.length ||
@@ -129,7 +154,7 @@ export function createExamWorkbook(exam: WorkbookExam) {
     )
   )
     throw new Error("Excel için soru sütunları sınav düzeniyle eşleşmeli.");
-  const pcTypes = [...new Set(exam.pcMap)].sort(
+  const pcTypes = [...new Set(exam.pcMap.flatMap(pcCodes))].sort(
     (a, b) => Number(a.slice(2)) - Number(b.slice(2)),
   );
   const headers = [
@@ -142,7 +167,7 @@ export function createExamWorkbook(exam: WorkbookExam) {
 
   const rows = exam.results.map((result) => {
     const totals = Object.fromEntries(pcTypes.map(pc => {
-      const values = result.scores.filter((_, index) => exam.pcMap[index] === pc);
+      const values = result.scores.filter((_, index) => pcCodes(exam.pcMap[index]).includes(pc));
       // A missing/invalid mark must not silently contribute a zero to PÇ totals.
       const total = values.every(value => typeof value === "number")
         ? (values as number[]).reduce((sum, value) => sum + value, 0) : null;

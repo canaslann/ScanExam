@@ -1,5 +1,5 @@
 // Geometry only: no names, scores, OCR results or case-specific coordinates.
-// Unknown/rotated/cropped forms must fall back to the original full-table reader.
+// Return a layout only when the template's ruled regions can be measured.
 export const REGION_KEYS = ["student", "course", "scores"] as const;
 export type RegionKey = (typeof REGION_KEYS)[number];
 export type PaperRegions = Record<RegionKey, string>;
@@ -54,6 +54,7 @@ export function detectPaperLayout(
   debug?: (stage: string, geometry: unknown) => void,
   questionCount = 5,
   adaptiveShadows = false,
+  fitScanMargins = false,
 ): PaperLayout | null {
   if (
     !Number.isInteger(questionCount) ||
@@ -130,7 +131,7 @@ export function detectPaperLayout(
     for (let y = 3; y < height - 3; y++) {
       let support = 0;
       for (let dy = -3; dy <= 3; dy++) support += votes[y + dy] || 0;
-      if (support < width * (questionCount === 5 ? 0.85 : 0.5)) continue;
+      if (support < width * (questionCount === 5 && !fitScanMargins ? 0.85 : 0.5)) continue;
       let start = -1,
         last = -1,
         hits = 0;
@@ -186,10 +187,24 @@ export function detectPaperLayout(
   };
   debug?.("lines", lines);
   debug?.("mask", { dark, width, height });
+  // A scan can have broad margins on both sides. Estimate the printed frame
+  // from repeated long rules before looking for the shorter identity divider.
+  let frameWidth = width, frameLeft = 0;
+  if (fitScanMargins) {
+    const rules = dedupe(lines.filter(line => line.right - line.left > width * 0.65));
+    if (rules.length < 5) return null;
+    const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+    frameWidth = median(rules.map(line => line.right - line.left));
+    frameLeft = median(rules.map(line => line.left));
+  }
+  // A scanner can leave a dark page edge above and wider than the printed
+  // frame. In margin fitting mode, keep rulings inside that measured frame.
   const main = dedupe(
     lines.filter(
       (line) =>
-        line.right - line.left > width * 0.74 && line.left < width * 0.12,
+        line.right - line.left > frameWidth * 0.74
+        && Math.abs(line.left - frameLeft) < frameWidth * (fitScanMargins ? 0.035 : 0.12)
+        && (!fitScanMargins || (line.y >= 10 && line.right < frameLeft + frameWidth * 1.04)),
     ),
   ).slice(0, 7);
   debug?.("main", main);
@@ -201,7 +216,7 @@ export function detectPaperLayout(
   const right = Math.max(...main.map((line) => line.right));
   const span = right - left;
   if (
-    span < width * 0.8 ||
+    span < frameWidth * 0.8 ||
     main[0].y > height * 0.24 ||
     main[6].y - main[5].y < span * 0.07 ||
     main[1].y - main[0].y < span * 0.055 ||
@@ -223,39 +238,50 @@ export function detectPaperLayout(
       line.right - line.left > span * (questionCount === 5 ? 0.6 : 0.22) &&
       line.right - line.left < span * 1.05,
   );
-  const endpoints = [
-    ...new Set(scoreCandidates.map((line) => Math.round(line.right / 8) * 8)),
-  ];
-  const families = endpoints
-    .map((end) =>
-      dedupe(scoreCandidates.filter((line) => Math.abs(line.right - end) < 8)),
+  // The score table's position differs between templates and scans. Every
+  // run of four measured rulings below the identity frame is a candidate; it
+  // is accepted only when its own vertical cell dividers validate it. When the
+  // table's top border touches the rules box above, both merge into one long
+  // ruling, so that ruling may serve as the table's top, clipped to the
+  // table's measured right edge.
+  const pool = dedupe([
+    ...scoreCandidates,
+    main[6],
+  ]);
+  debug?.("scoreCandidates", pool);
+  const readTable = (window: Line[]): { scoreLines: Line[]; scoreColumns: number[] } | null => {
+    const lower = window.slice(1);
+    const tableRight = lower.map((line) => line.right).sort((a, b) => a - b)[1];
+    const tableWide = (line: Line) => Math.abs(line.right - tableRight) <= span * 0.025;
+    if (
+      !lower.every(tableWide) ||
+      window[0].right < tableRight - span * 0.025 ||
+      window[0].left > left + span * 0.025 ||
+      // Short text runs inside a row may be skipped, a real row border not.
+      pool.some((line) => line.y > window[0].y && line.y < window[3].y
+        && !window.includes(line) && tableWide(line))
     )
-    .filter((family) => family.length === 4);
-  const scoreLines =
-    families.sort(
-      (a, b) =>
-        b.reduce((sum, line) => sum + line.right, 0) -
-        a.reduce((sum, line) => sum + line.right, 0),
-    )[0] || [];
-  debug?.("scores", scoreLines);
-  if (scoreLines.length !== 4) return null;
-  // y is measured at the image centre, often outside this narrower table.
-  // Compare actual row heights at the table centre and account for the ±3px
-  // ruling search band; JPEG/thin lines can shift the selected peak slightly.
-  const scoreMiddle = (scoreLines[0].left + scoreLines[0].right) / 2;
-  const rowY = (line: Line) => line.y + line.slope * (scoreMiddle - middle);
-  const rowGaps = scoreLines.slice(1).map((line, i) => rowY(line) - rowY(scoreLines[i]));
-  if (Math.min(...rowGaps) <= 6 || Math.max(...rowGaps) > Math.min(...rowGaps) * 1.4 + 6) return null;
+      return null;
+    const scoreLines = window.map((line) => ({ ...line, right: Math.min(line.right, tableRight) }));
+    // y is measured at the image centre, often outside this narrower table.
+    // Compare actual row heights at the table centre and account for the ±3px
+    // ruling search band; JPEG/thin lines can shift the selected peak slightly.
+    const scoreMiddle = (scoreLines[0].left + scoreLines[0].right) / 2;
+    const rowY = (line: Line) => line.y + line.slope * (scoreMiddle - middle);
+    const rowGaps = scoreLines.slice(1).map((line, i) => rowY(line) - rowY(scoreLines[i]));
+    if (Math.min(...rowGaps) <= 6 || Math.max(...rowGaps) > Math.min(...rowGaps) * 1.4 + 6) return null;
+    if (
+      scoreLines[0].y - main[6].y > span * 0.07 ||
+      scoreLines[3].y - scoreLines[0].y < span * 0.065 ||
+      scoreLines[3].y - scoreLines[0].y > span * 0.15 ||
+      scoreLines[3].y + 3 >= height
+    )
+      return null;
+    const scoreColumns = tableColumns(scoreLines);
+    return scoreColumns ? { scoreLines, scoreColumns } : null;
+  };
+  const tableColumns = (scoreLines: Line[]): number[] | null => {
   const scoreSpan = scoreLines[0].right - scoreLines[0].left;
-  if (
-    scoreLines.some(
-      (line) => Math.abs(line.right - scoreLines[0].right) > span * 0.025,
-    ) ||
-    scoreLines[0].y - main[6].y > span * 0.07 ||
-    scoreLines[3].y - scoreLines[0].y < span * 0.065 ||
-    scoreLines[3].y - scoreLines[0].y > span * 0.15
-  )
-    return null;
   let scoreColumns: number[] = [];
   for (let x = scoreLines[0].left - 2; x <= scoreLines[0].right + 2; x++) {
     let hits = 0;
@@ -300,6 +326,17 @@ export function detectPaperLayout(
     Math.min(...cells) < (scoreSpan / (questionCount + 2)) * 0.45
   )
     return null;
+  return scoreColumns;
+  };
+  let table: ReturnType<typeof readTable> = null;
+  for (let a = 0; a < pool.length && !table; a++)
+    for (let b = a + 1; b < pool.length && !table; b++)
+      for (let c = b + 1; c < pool.length && !table; c++)
+        for (let d = c + 1; d < pool.length && !table; d++)
+          table = readTable([pool[a], pool[b], pool[c], pool[d]]);
+  debug?.("scores", table?.scoreLines ?? []);
+  if (!table) return null;
+  const { scoreLines, scoreColumns } = table;
   const verticals: number[] = [];
   // Validate actual cell dividers rather than cropping by page percentages alone.
   const y0 = main[2].y + 5,
@@ -335,8 +372,12 @@ export function detectPaperLayout(
   debug?.("verticals", verticals);
   const courseLeft = divider(0.155, 0.035, "left"),
     courseRight = divider(0.475, 0.035, "right");
-  const studentLeft = divider(0.585, 0.035, "left"),
-    studentRight = divider(0.855, 0.035, "right");
+  const studentLeft = divider(0.585, 0.035, "left");
+  // Some templates have a signature column beside the student cells, others
+  // extend those cells almost to the frame. Use the measured cell border.
+  const studentRight = divider(0.855, 0.035, "right")
+    ?? (studentLeft === null ? null
+      : verticals.find((x) => x > studentLeft + span * 0.2 && x < right - span * 0.01) ?? null);
   if (
     courseLeft === null ||
     courseRight === null ||

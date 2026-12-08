@@ -1,17 +1,24 @@
 import {
+  getReaderStatus,
+  readLocalPaper,
   ReaderError,
   validateReaderInput,
 } from "@/lib/local-reader";
-import { readSelectedPaper, selectedReaderStatus, validateReaderChoice } from "@/lib/selected-reader";
+import { validateReaderChoice } from "@/lib/reader-choice";
 import { allowedReaderOrigin } from "@/lib/request-origin";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
 
+function validateReader(value: unknown) {
+  try { validateReaderChoice(value); }
+  catch (error) { throw new ReaderError((error as Error).message, 400); }
+}
+
 export async function GET(request: Request) {
   try {
-    const choice = validateReaderChoice(new URL(request.url).searchParams.get("reader") ?? undefined);
-    return Response.json(await selectedReaderStatus(choice), { headers });
+    validateReader(new URL(request.url).searchParams.get("reader") ?? undefined);
+    return Response.json(await getReaderStatus(), { headers });
   } catch (error) {
     return Response.json({ error: (error as Error).message }, { status: error instanceof ReaderError ? error.status : 500, headers });
   }
@@ -55,17 +62,14 @@ export async function POST(request: Request) {
     } catch {
       throw new ReaderError("Geçersiz tarama isteği.", 400);
     }
-    const { image, checkMode, regions, compactImage, questionCount } =
+    const { image, checkMode, questionCount } =
       validateReaderInput(body);
-    const choice = validateReaderChoice((body as Record<string, unknown>).reader);
+    validateReader((body as Record<string, unknown>).reader);
     return Response.json(
-      await readSelectedPaper(
-        choice,
+      await readLocalPaper(
         image,
         checkMode,
         request.signal,
-        regions,
-        compactImage,
         questionCount,
       ),
       { headers },

@@ -40,7 +40,6 @@ export async function refineConfusableScores(
   first: string[],
   cells: PreparedPaper["scoreCells"],
   read: (image: string) => Promise<string>,
-  verify?: (image: string) => Promise<string>,
   rowReadings?: string[],
 ) {
   const scores = [...first], alternatives: Record<string, string[]> = {};
@@ -55,26 +54,15 @@ export async function refineConfusableScores(
     const values = [first[index], detail, padded];
     const original = parseScore(first[index]);
     if ([detail, padded].every(value => parseScore(value) === original)) continue;
-    // Require a second model's visual support. If native crops cannot support
-    // its answer, check a second view with that model as well.
-    const extra = verify ? await verify(cells[index].color) : "";
-    values.push(extra);
-    const verified = parseScore(extra);
-    let selected = verified !== null && verified !== original
-      ? [detail, padded].find(value => parseScore(value) === verified) : undefined;
-    const confusable = (a: string, b: string) => a.length === b.length && [...a].every((digit, i) =>
-      digit === b[i] || ["12", "21", "37", "73", "27", "72"].includes(digit + b[i]));
-    if (selected === undefined && verified !== null && verified !== original && verify && confusable(first[index], extra)) {
-      const second = await verify(cells[index].padded);
-      values.push(second);
-      if (parseScore(second) === verified) selected = extra;
-    }
+    const detailScore = parseScore(detail);
+    const agrees = cells[index].color !== cells[index].padded && detailScore !== null
+      && detailScore !== original && detailScore === parseScore(padded);
     // Formatting failures with no different numeric reading need no new alert.
     if (!values.some(value => parseScore(value) !== null && parseScore(value) !== original)) continue;
     const key = `s${index + 1}`;
     alternatives[key] = [...new Set(values.filter(Boolean))];
     reviewFields.push(key);
-    if (selected !== undefined) scores[index] = selected;
+    if (agrees) scores[index] = detail;
   }
   // Literal evidence may still contradict the exam maximum. Preserve it for
   // review instead of accepting a new impossible total or repairing arithmetic.
@@ -88,7 +76,6 @@ export async function refineExcessScores(
   first: string[],
   cells: PreparedPaper["scoreCells"],
   read: (image: string) => Promise<string>,
-  verify?: (image: string) => Promise<string>,
 ) {
   const scores = [...first], alternatives: Record<string, string[]> = {};
   const reviewFields: string[] = [], warnings: string[] = [];
@@ -109,19 +96,11 @@ export async function refineExcessScores(
     const detail = await read(cells[index].color);
     const padded = await read(cells[index].padded);
     const values = [first[index], detail, padded];
-    let selected: string | undefined;
-    if (parseScore(detail) !== null && parseScore(detail) === parseScore(padded)) selected = detail;
-    else if (verify) {
-      const extra = await verify(cells[index].padded);
-      values.push(extra);
-      if (parseScore(extra) !== null) {
-        if (parseScore(extra) === parseScore(detail)) selected = detail;
-        else if (parseScore(extra) === parseScore(padded)) selected = padded;
-      }
-    }
     alternatives[key] = [...new Set(values.filter(Boolean))];
     reviewFields.push(key);
-    if (selected !== undefined) proposed[index] = selected;
+    const detailScore = parseScore(detail);
+    if (cells[index].color !== cells[index].padded && detailScore !== null && detailScore === parseScore(padded))
+      proposed[index] = detail;
   }
   const newSum = sumScores(proposed);
   if (newSum !== null && newSum <= 100) {

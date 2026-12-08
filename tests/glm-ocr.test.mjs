@@ -73,8 +73,8 @@ test("production GLM uses native local generation with dynamic limits, preservin
     const response = part === "scores" ? table(30) : part === "course" ? "BILM374-2022-YAPAY ZEKA" : part.startsWith("name") ? "İpek Örnek" : "00001234567";
     return Response.json({ done: true, done_reason: "stop", response });
   };
-  const output = await readLocalPaper("full", "single", new AbortController().signal, undefined, undefined, 30, paper);
-  assert.equal(requests.length, 6); assert.equal(requests[0].prompt, "Table Recognition:");
+  const output = await readLocalPaper("full", "single", new AbortController().signal, 30, paper);
+  assert.equal(requests.length, 5); assert.equal(requests[0].prompt, "Table Recognition:");
   assert.equal(requests[0].options.num_predict, 2340);
   assert.ok(requests.slice(1).every(input => input.prompt === "Text Recognition:" && input.options.num_predict === 128));
   assert.equal(output.scores.length, 30); assert.equal(output.studentNumber, "00001234567");
@@ -275,16 +275,8 @@ test("free document reading extracts labelled fields and exact dynamic score cou
   assert.ok(ambiguous.scores.every(value => value === "")); assert.equal(ambiguous.writtenTotal, "");
 });
 
-test("missing geometric cells submit the complete document with a document token budget", async () => {
-  const requests = [];
-  const out = await readGlmRegions({ image: "old-strip", documentImage: "complete-page" }, 5, async (image, prompt, maxTokens) => {
-    requests.push({ image, prompt, maxTokens }); return documentText();
-  });
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].image, "complete-page");
-  assert.equal(requests[0].prompt, "Text Recognition:");
-  assert.ok(requests[0].maxTokens >= 1800);
-  assert.equal(out.fullName, "İpek Örnek");
+test("missing template regions are rejected before OCR", async () => {
+  await assert.rejects(readGlmRegions({ image: "page" }, 5, () => assert.fail("unexpected OCR")), /algılanamadı/);
 });
 
 

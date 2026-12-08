@@ -2,6 +2,9 @@ import sharp from "sharp";
 import { allowedReaderOrigin } from "@/lib/request-origin";
 import { SharedError } from "@/lib/shared-session";
 import { sharedStore, wakeSharedReader } from "@/lib/shared-service";
+import { MAX_PDF_BYTES, MAX_SCAN_IMAGE_BYTES, validPdfName } from "@/lib/pdf-scan";
+import { renderPdfPages } from "@/lib/pdf-renderer";
+import { adjustPdfTone } from "@/lib/pdf-tone";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
@@ -25,10 +28,13 @@ function failure(error: unknown) {
 export async function GET(request: Request) {
   try {
     authorize(request);
-    const photo = new URL(request.url).searchParams.get("photo");
+    const params = new URL(request.url).searchParams;
+    const photo = params.get("photo");
     if (photo) {
-      const bytes = sharedStore().photo(photo);
-      if (!bytes) throw new SharedError("Kaynak görüntü bulunamadı.", 404);
+      const original = sharedStore().photo(photo);
+      if (!original) throw new SharedError("Kaynak görüntü bulunamadı.", 404);
+      const bytes = params.get("view") === "clear" && original[0] === 0xff
+        ? await adjustPdfTone(original).catch(() => original) : original;
       const type = bytes[0] === 0xff ? "image/jpeg" : bytes[0] === 0x89 ? "image/png" : "image/webp";
       return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": type, "X-Content-Type-Options": "nosniff" } });
     }
@@ -41,7 +47,8 @@ export async function POST(request: Request) {
     authorize(request);
     const target = new URL(request.url), capture = target.searchParams.get("action") === "capture";
     const roster = target.searchParams.get("action") === "roster";
-    const limit = capture ? 25 * 1024 * 1024 : roster ? 2 * 1024 * 1024 : 128 * 1024;
+    const pdf = target.searchParams.get("action") === "pdf";
+    const limit = pdf ? MAX_PDF_BYTES : capture ? MAX_SCAN_IMAGE_BYTES : roster ? 2 * 1024 * 1024 : 128 * 1024;
     if (Number(request.headers.get("content-length") || 0) > limit) throw new SharedError("İstek boyutu sınırı aşıldı.", 413);
     const reader = request.body?.getReader();
     if (!reader) throw new SharedError("İstek verisi eksik.");
@@ -58,7 +65,19 @@ export async function POST(request: Request) {
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
     let result;
-    if (capture) {
+    if (pdf) {
+      const fileName = target.searchParams.get("fileName");
+      const mode = target.searchParams.get("mode");
+      const examId = target.searchParams.get("examId");
+      const opId = target.searchParams.get("opId");
+      const questionCount = Number(target.searchParams.get("questionCount"));
+      if (!validPdfName(fileName) || (mode !== "single" && mode !== "double")) throw new SharedError("PDF tarama bilgisi geçersiz.");
+      const store = sharedStore(), current = store.snapshot();
+      if (current.examId !== examId || current.session.pcMap.length !== questionCount)
+        throw new SharedError("Aktif sınav veya soru sayısı değişti. Sınav ayarlarını kontrol edip PDF’yi yeniden yükleyin.", 409);
+      const pages = await renderPdfPages(bytes, request.signal);
+      result = store.mutate({ action: "capture-pdf", examId, opId, mode, fileName, questionCount }, pages);
+    } else if (capture) {
       let metadata;
       try { metadata = await sharp(bytes, { limitInputPixels: 24_000_000 }).metadata(); }
       catch { throw new SharedError("Görüntü açılamadı; JPEG, PNG veya WebP kullanın."); }
