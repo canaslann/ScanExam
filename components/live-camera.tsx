@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { Camera, CheckCircle2, RotateCcw, ScanLine } from "lucide-react";
+import { Camera, CheckCircle2, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   CAPTURE_INTERVAL_MS,
@@ -10,6 +10,7 @@ import {
 import type { CropBox } from "@/lib/paper-regions";
 import PaperDetectorWorker from "@/lib/paper-detector.worker?worker";
 import { upperFormFrame } from "@/lib/camera-frame";
+import { CameraFrameGuide, CameraGuideLegend, type GuidePhase } from "@/components/camera-guide";
 
 export function LiveCamera({
   questionCount,
@@ -32,7 +33,22 @@ export function LiveCamera({
     [device, setDevice] = useState("");
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]),
     [message, setMessage] = useState("Kamera kapalı"),
-    [flash, setFlash] = useState(false);
+    [flash, setFlash] = useState(false),
+    [phase, setPhase] = useState<GuidePhase>("preparing");
+  useEffect(() => {
+    if (!active || captureMode !== "manual") return;
+    // Bilgisayarda Boşluk veya Enter ile de çekilir (bir alan seçili değilken).
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== " " && event.key !== "Enter") return;
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, button, a, summary, [contenteditable='true']")) return;
+      event.preventDefault();
+      void manualShot.current?.();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [active, captureMode]);
   useEffect(() => {
     captureRef.current = onCapture;
     enabledRef.current = enabled;
@@ -103,6 +119,7 @@ export function LiveCamera({
       });
       const persist = async (frame: HTMLCanvasElement) => {
         setSaving(true);
+        setPhase("saving");
         try {
           const blob = await new Promise<Blob>((resolve, reject) => frame.toBlob(
             value => value ? resolve(value) : reject(new Error("Görüntü hazırlanamadı.")), "image/jpeg", 0.94));
@@ -110,9 +127,13 @@ export function LiveCamera({
           await captureRef.current(blob);
           if (!disposed) {
             setFlash(true);
+            setPhase("captured");
             setMessage("Bu cihazda kaydedildi · bilgisayara aktarım arka planda · sonraki kâğıda geçin.");
             clearTimeout(flashTimer);
-            flashTimer = setTimeout(() => setFlash(false), 900);
+            flashTimer = setTimeout(() => {
+              setFlash(false);
+              setPhase((current) => current === "captured" ? (captureMode === "manual" ? "manual" : "remove") : current);
+            }, 900);
           }
         } finally { if (!disposed) setSaving(false); }
       };
@@ -132,10 +153,14 @@ export function LiveCamera({
         try {
           await persist(snapshot());
         } catch (error) {
-          if (!disposed) setMessage(error instanceof Error ? error.message : "Fotoğraf kaydedilemedi.");
+          if (!disposed) {
+            setPhase("manual");
+            setMessage(error instanceof Error ? error.message : "Fotoğraf kaydedilemedi.");
+          }
         } finally { taking = false; }
       };
       if (captureMode === "manual") {
+        setPhase("manual");
         setMessage("Üst formdaki Adı Soyadı, Numarası ve Puan / Not tablosunu çerçeveye alın, Fotoğraf çek düğmesine basın.");
         return;
       }
@@ -154,6 +179,7 @@ export function LiveCamera({
         if (!enabledRef.current || !video.videoWidth) {
           gate.current.reset();
           frames.reset();
+          setPhase(enabledRef.current ? "preparing" : "waiting");
           setMessage(
             enabledRef.current
               ? "Kamera hazırlanıyor…"
@@ -193,6 +219,8 @@ export function LiveCamera({
               ? frames.consider(gate.current.generation, frame, event.data.quality)
               : frame;
           if (state !== "steady" && state !== "captured") frames.reset();
+          if (state !== "captured")
+            setPhase(state === "remove" ? "remove" : state === "steady" ? "steady" : event.data.box ? "found" : "searching");
           setMessage(
             state === "remove"
               ? "Sıradaki kâğıt için kâğıdı çerçeveden çıkarın."
@@ -260,7 +288,7 @@ export function LiveCamera({
         <Button
           className="camera-toggle"
           disabled={!enabled && !active}
-          onClick={() => setActive(!active)}
+          onClick={() => { setPhase("preparing"); setActive(!active); }}
         >
           <Camera className="size-4" />
           {active ? "Kamerayı kapat" : "Kamerayı aç"}
@@ -280,15 +308,10 @@ export function LiveCamera({
             ))}
           </select>
         )}
-        {active && captureMode === "manual" && (
-          <Button disabled={!enabled || saving} onClick={() => void manualShot.current?.()}>
-            <Camera className="size-4" />{saving ? "Kaydediliyor…" : "Fotoğraf çek"}
-          </Button>
-        )}
         {active && captureMode !== "manual" && (
           <Button
             variant="ghost"
-            onClick={() => gate.current.reset()}
+            onClick={() => { gate.current.reset(); setPhase("searching"); }}
           >
             <RotateCcw className="size-4" />
             Sonraki kâğıda hazırla
@@ -303,15 +326,7 @@ export function LiveCamera({
           playsInline
           className={`size-full object-cover ${active ? "" : "invisible"}`}
         />
-        <div className="camera-outline pointer-events-none absolute inset-[3%] rounded-lg border"><i className="corner corner-tl" /><i className="corner corner-tr" /><i className="corner corner-bl" /><i className="corner corner-br" /></div>
-        {!active && (
-          <div className="absolute inset-0 grid place-items-center text-center">
-            <div className="camera-idle">
-              <div className="camera-idle-icon"><ScanLine className="size-7" /></div>
-              <p>Üst form ve puan tablosu</p>
-            </div>
-          </div>
-        )}
+        <CameraFrameGuide active={active} phase={phase} />
         {flash && active && (
           <div className="capture-flash absolute inset-0 grid place-items-center">
             <div className="capture-confirmation rounded-2xl p-5 text-center">
@@ -321,6 +336,18 @@ export function LiveCamera({
           </div>
         )}
       </div>
+      {active && captureMode === "manual" && (
+        <button
+          type="button"
+          className="camera-shutter"
+          disabled={!enabled || saving}
+          onClick={() => void manualShot.current?.()}
+        >
+          <span className="camera-shutter-ring" aria-hidden="true"><Camera className="size-5" /></span>
+          <span>{saving ? "Kaydediliyor…" : "Fotoğraf çek"}</span>
+        </button>
+      )}
+      <CameraGuideLegend showMap={active} />
       <p
         className="camera-message min-h-10 text-sm"
         role="status"
@@ -331,7 +358,7 @@ export function LiveCamera({
       <details className="camera-hint text-xs leading-5">
         <summary>Tarama ipuçları</summary>
         <p>
-        {captureMode === "manual" && <span>Seri çekimde yalnız üst formu yakınlaştırın; isim, numara ve Puan / Not satırlarının tümü görünsün. Düğmeye basıldığında çerçevedeki alan kaydedilir; otomatik yakalama beklenmez. </span>}
+        {captureMode === "manual" && <span>Seri çekimde yalnız üst formu yakınlaştırın; isim, numara ve Puan / Not satırlarının tümü görünsün. Fotoğraf çek düğmesine ya da bilgisayarda Boşluk tuşuna bastığınızda çerçevedeki alan kaydedilir; otomatik yakalama beklenmez. </span>}
         Yeşil tik görüntünün bu cihaza kaydedildiğini belirtir, okuma sonucu
         değildir. Aktarım bilgisayara arka planda yapılır. Kâğıdı tamamen
         çıkarıp yenisini tutun; üst üste değiştiriyorsanız “Sonraki kâğıda
