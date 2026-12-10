@@ -194,6 +194,16 @@ export function sumScores(scores: readonly string[]): number | null {
   );
 }
 
+/**
+ * The total a teacher sees: a cell left blank on the paper adds nothing, the
+ * filled cells are summed. An unreadable value still leaves no total, and a
+ * row with no score at all has none either. Reading checks keep sumScores.
+ */
+export function sumFilledScores(scores: readonly string[]): number | null {
+  const filled = scores.filter((score) => score.trim());
+  return filled.length ? sumScores(filled) : null;
+}
+
 export function totalMismatchWarning(scores: readonly string[], writtenTotal: string): string | undefined {
   const calculated = sumScores(scores);
   const written = parseScore(writtenTotal);

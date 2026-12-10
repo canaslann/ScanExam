@@ -7,7 +7,7 @@ import {
   type PcSet,
   type ScanOutput,
 } from "./exam.ts";
-import { parseScore, sumScores, type CheckMode } from "./reader-contract.ts";
+import { parseScore, sumFilledScores, type CheckMode } from "./reader-contract.ts";
 import { isReaderChoice, type ReaderChoice } from "./reader-choice.ts";
 import { isPdfPageSource, type PdfPageSource } from "./pdf-scan.ts";
 import { matchRoster, validateRosterStudents, type StudentRoster } from "./student-roster.ts";
@@ -148,7 +148,7 @@ export function duplicateNumber(session: ScanSession, row: ScanRow): boolean {
 export function approvalIssue(session: ScanSession, row: ScanRow): string | undefined {
   if (row.status === "error") return row.error || "Okuma başarısız. Yeniden deneyin veya alanları elle tamamlayın.";
   if (row.status !== "done") return "Satırın okuması henüz tamamlanmadı.";
-  if ((sumScores(row.draft.scores) ?? 0) > 100)
+  if ((sumFilledScores(row.draft.scores) ?? 0) > 100)
     return "Puan toplamı 100'ü aşıyor. Onaylamadan önce puanları fotoğrafla düzeltin.";
   const missing = cellKeys(session.pcMap.length).filter(key => !validCell(row, key));
   const label = (key: CellKey) => key === "fullName" ? "Ad soyad" : key === "studentNumber" ? "Öğrenci no" : key === "writtenTotal" ? "Yazılı toplam" : key.toUpperCase();
@@ -178,7 +178,7 @@ export function cellState(
       color: "yellow",
       reason: "Bu numara başka bir satırda da var; mükerrer kaydı çözün.",
     };
-  const calculated = sumScores(row.draft.scores),
+  const calculated = sumFilledScores(row.draft.scores),
     total = parseScore(row.draft.writtenTotal);
   if (calculated !== null && calculated > 100 && (key === "writtenTotal" || /^s\d+$/.test(key)))
     return { color: "yellow", reason: "100 puanlık sınavda puan toplamı 100'ü aşamaz. Puanları düzeltin; bu çelişki yalnız onayla geçilemez." };
@@ -289,7 +289,7 @@ export function sessionExam(session: ScanSession): WorkbookExam {
       studentNumber: row.draft.studentNumber.trim(),
       scores: row.draft.scores.map(mark),
       writtenTotal: mark(row.draft.writtenTotal),
-      calculatedTotal: sumScores(row.draft.scores),
+      calculatedTotal: sumFilledScores(row.draft.scores),
       needsReview: cellKeys(session.pcMap.length).some(key => cellState(session, row, key).color !== "green"),
     })),
   };

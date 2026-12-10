@@ -18,7 +18,7 @@ import { exportExamWorkbook, MAX_PCS_PER_QUESTION, MAX_QUESTIONS, parsePcSet, pc
 
 /** "PÇ1+PÇ3" is entered and shown as "1, 3" beside the PÇ prefix. */
 const pcLabel = (set: string) => pcCodes(set).map(code => code.slice(2)).join(", ");
-import { parseScore, sumScores, type CheckMode } from "@/lib/reader-contract";
+import { parseScore, sumFilledScores, type CheckMode } from "@/lib/reader-contract";
 import { approvalIssue, cellKeys, cellState, cellValue, editCell, exportIssues, MAX_PENDING, metadataSignature, metadataWarnings, rowSignature, sessionExam, type CellKey, type ScanRow, type ScanSession } from "@/lib/scan-session";
 import { sharedPhoto } from "@/lib/shared-client";
 import { useSharedScan } from "@/hooks/use-shared-scan";
@@ -78,7 +78,7 @@ export function ExamApp() {
   const issues = exportIssues(session);
   const editable = sync.connected, usable = editable;
   const completed = session.rows.filter(row => row.status === "done").length;
-  const excessiveRows = session.rows.flatMap((row, i) => (sumScores(row.draft.scores) ?? 0) > 100 ? [i + 1] : []);
+  const excessiveRows = session.rows.flatMap((row, i) => (sumFilledScores(row.draft.scores) ?? 0) > 100 ? [i + 1] : []);
   const approvalProblem = selectedRow ? approvalIssue(session, selectedRow) : undefined;
   const metadataReview = selectedRow && selectedRow.metadataApproval !== metadataSignature(session, selectedRow)
     ? metadataWarnings(session, selectedRow) : [];
@@ -88,7 +88,7 @@ export function ExamApp() {
   const readingDetails = [...new Set(selectedRow?.draft.warnings || [])]
     .filter(warning => warning !== selectedRow?.draft.templateIssue && !templateHints.includes(warning));
   const rosterMatch = selectedRow?.draft.rosterMatch?.rosterId === session.roster?.id ? selectedRow?.draft.rosterMatch : undefined;
-  const scoreSum = selectedRow ? sumScores(selectedRow.draft.scores) : null;
+  const scoreSum = selectedRow ? sumFilledScores(selectedRow.draft.scores) : null;
   const totalMismatch = selectedRow && scoreSum !== null && !approvalProblem &&
     cellState(session, selectedRow, "writtenTotal").color === "yellow" &&
     Number(selectedRow.draft.writtenTotal.replace(",", ".")) !== scoreSum;
@@ -650,7 +650,7 @@ export function ExamApp() {
                           }
                         />
                       );
-                      const computed = sumScores(row.draft.scores);
+                      const computed = sumFilledScores(row.draft.scores);
                       const written = parseScore(row.draft.writtenTotal);
                       const mismatch = computed !== null && written !== null && computed !== written;
                       return <>
@@ -824,7 +824,7 @@ export function ExamApp() {
                     {reviewField("writtenTotal")}
                     <div className="space-y-1.5">
                       <p className="text-xs font-medium text-muted-foreground">Hesaplanan toplam</p>
-                      <p className="flex h-10 items-center px-3 text-lg font-semibold tabular-nums">{sumScores(selectedRow.draft.scores) ?? "—"}</p>
+                      <p className="flex h-10 items-center px-3 text-lg font-semibold tabular-nums">{sumFilledScores(selectedRow.draft.scores) ?? "—"}</p>
                     </div>
                   </div>
                   {approvalProblem && <p role="alert" className="rounded-lg bg-warning-soft p-3 text-xs leading-5 text-warning-text">{approvalProblem}</p>}

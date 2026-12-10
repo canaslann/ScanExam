@@ -352,3 +352,13 @@ test("rapid capture accepts the first suitable frame and remains latched until s
   assert.equal(gate.sample(null, 1500, false), "searching");
   assert.equal(gate.sample(box, 1680, true), "captured");
 });
+
+test("a question left blank on the paper adds nothing; the filled scores are summed", () => {
+  const session = sessionWith(4, { scores: ["5", "18", "", "25"], writtenTotal: "48" });
+  assert.equal(sessionExam(session).results[0].calculatedTotal, 48);
+  assert.equal(cellState(session, session.rows[0], "writtenTotal").color, "green");
+  const wrong = sessionWith(4, { scores: ["5", "18", " ", "25"], writtenTotal: "50" });
+  assert.equal(sessionExam(wrong).results[0].calculatedTotal, 48);
+  assert.equal(cellState(wrong, wrong.rows[0], "writtenTotal").color, "yellow");
+  assert.equal(sessionExam(sessionWith(4, { scores: ["", "", "", ""], writtenTotal: "" })).results[0].calculatedTotal, null);
+});
