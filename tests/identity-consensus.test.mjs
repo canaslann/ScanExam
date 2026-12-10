@@ -8,7 +8,9 @@ const words = {
   Hasan: ["="], Metin: ["="], Atalay: ["="], Bayram: ["="], Polat: ["="], Toplu: ["="],
   Metrn: ["Metren", "Metron", "Metin"], Atalam: ["Atalar", "Atalay"], Atalan: ["Atalay", "Atlan"],
   Beyram: ["Bayram", "Behram"], Bgyram: ["Bayram"], Byram: ["Bayram"], Tbrahim: ["TB rahim", "İbrahim"],
-  Teski: ["Teskin", "Testi", "Tesri"], Tuona: ["Tona", "Tuna", "Turna"], Tuna: ["="], Bazna: ["Batna", "Bana"],
+  Teski: ["Teskin", "Testi", "Tesri"], Merve: ["="], Dahli: ["="], Dağlı: ["="], Daplı: ["Dalı", "Dağlı"],
+  Dagli: ["Dağlı", "Dahli"], Daqlı: ["Dağlı"], Daphlı: ["Dahli"], Ahmet: ["="], Kaplan: ["="], Kağan: ["="], Demir: ["="],
+  Bağındır: ["="], Tuona: ["Tona", "Tuna", "Turna"], Tuna: ["="], Bazna: ["Batna", "Bana"],
 };
 const spellings = async list => Object.fromEntries(list.map(word => [word, words[word] ?? []]));
 const settle = (output, names, numbers = []) => settleIdentity(
@@ -70,4 +72,24 @@ test("the student number follows the majority of views digit by digit", async ()
 test("Turkish marks already on the result are not lost to unmarked views", async () => {
   const result = await settle({ fullName: "Esmanur Karaşahin" }, ["Esmanur Karasahin", "Esmanur Karasahin", "Esmanur Karasahin"]);
   assert.equal(result.fullName, "Esmanur Karaşahin");
+});
+
+test("a ğ read as p, q or without its marks still supports the marked word", async () => {
+  // The dictionary's "Dağlı" is "Dagli" with its marks; it must not lose to "Dahli",
+  // a known word one letter away from most of the misreads.
+  const result = await settle({ fullName: "Merve Daplı" }, ["Merve Daplı", "merve Daplı", "Merve Daplı", "merve Daplı",
+    "Merve Dagli", "merve Daqlı", "Merve Dəglı", "merve Daphlı"]);
+  assert.equal(result.fullName, "Merve Dağlı");
+  assert.ok(result.reviewFields.includes("fullName"));
+});
+
+test("a ğ every view read as pl is offered, not forced", async () => {
+  const kaplan = await settle({ fullName: "Ahmet Kaplan Demir" }, Array(4).fill("Ahmet Kaplan Demir"));
+  assert.equal(kaplan.fullName, "Ahmet Kaplan Demir");
+  assert.ok(kaplan.alternatives.fullName.includes("Ahmet Kağan Demir"));
+  assert.ok(kaplan.reviewFields.includes("fullName"));
+  // A y is not taken for a ğ, even where the dictionary knows the inflected form.
+  const bayram = await settle({ fullName: "Bayram BAYINDIR" }, Array(3).fill("Bayram BAYINDIR"));
+  assert.equal(bayram.alternatives.fullName, undefined);
+  assert.ok(!bayram.reviewFields.includes("fullName"));
 });

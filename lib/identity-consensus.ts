@@ -13,12 +13,47 @@ export type IdentityReads = { names: string[]; numbers: string[] };
 export type Spellings = (words: string[]) => Promise<Record<string, string[]>>;
 
 const lower = (s: string) => s.normalize("NFC").toLocaleLowerCase("tr");
-const fold = (s: string) => lower(s).normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ı", "i");
+// The reader writes "ə" for a handwritten "a"; it is not a Turkish letter.
+const fold = (s: string) => lower(s).replaceAll("ə", "a").normalize("NFD").replace(/\p{M}/gu, "").replaceAll("ı", "i");
 const title = (s: string) => s.charAt(0).toLocaleUpperCase("tr") + lower(s.slice(1));
 const upper = (s: string) => s.normalize("NFC").toLocaleUpperCase("tr");
 // A handwritten capital I may be I or İ; look up both spellings.
 const forms = (s: string) => [...new Set([title(s), title(s.replaceAll("I", "İ"))])];
 const consonant = /[bcçdfgğhjklmnprsştvwxyzq]/u;
+const vowel = /[aeıioöuü]/u;
+// Letters a handwritten Turkish letter is often read as: an open-tailed ğ
+// under a small breve reads as p, q or y ("Dağlı" as "Daplı"), a hooked Ç as G.
+const CONFUSED: Record<string, string> = { ğ: "pqy", ç: "g" };
+
+/** The reading differs from the candidate only in one letter it is commonly misread as. */
+function confusedMatch(reading: string, candidate: string) {
+  const r = [...lower(reading).replaceAll("ə", "a")], c = [...lower(candidate)];
+  if (r.length !== c.length) return false;
+  let confused = 0;
+  for (const [i, letter] of c.entries()) {
+    if (fold(r[i]) === fold(letter)) continue;
+    if (!CONFUSED[letter]?.includes(fold(r[i]))) return false;
+    confused++;
+  }
+  return confused === 1;
+}
+
+/**
+ * Spellings with a ğ where the reader may have seen p, q or "pl" ("Kağan"
+ * read as "Kaplan"). Turkish ğ only follows a vowel and never starts a word.
+ * A "y" is left alone: it is common in names and the dictionary accepts
+ * inflected forms such as "Bağındır" for "Bayındır".
+ */
+function softGVariants(word: string): string[] {
+  const w = lower(word), variants = new Set<string>();
+  for (let i = 1; i < w.length; i++) {
+    if (!vowel.test(w[i - 1])) continue;
+    if ("pq".includes(w[i])) variants.add(w.slice(0, i) + "ğ" + w.slice(i + 1));
+    if (w.startsWith("pl", i)) variants.add(w.slice(0, i) + "ğ" + w.slice(i + 2));
+  }
+  const cased = (v: string) => word === upper(word) ? upper(v) : word[0] === upper(word[0]) ? title(v) : v;
+  return [...variants].map(cased);
+}
 // Printed labels of the identity rows and their observed OCR variants.
 const LABEL = /^(?:ad[ıi1lt]?|soyad[ıi1lt]?|soyas[ıi]|ad[ıi]\s*soyad[ıi]|numaras[ıi1]|numara|ö[ğg]rencinin)\s*[:;.|-]?\s*/iu;
 
@@ -63,16 +98,19 @@ function chooseWord(slot: Slot, dictionary: Record<string, string[]>) {
   const lettersOnly = readings.filter(r => !/\d/.test(r));
   // The spell checker only suggests words it knows, so a suggestion is valid.
   const suggested = new Set<string>();
-  const valid = (word: string) => forms(word).some(form => dictionary[form]?.includes("=")) || suggested.has(fold(word));
+  const confirmed = (word: string) => forms(word).some(form => dictionary[form]?.includes("="));
+  const valid = (word: string) => confirmed(word) || suggested.has(fold(word));
   // Turkish words do not begin with two consonants: "Tbrahim" is a misread.
   const plausible = (word: string) => !(consonant.test(lower(word)[0] ?? "") && consonant.test(lower(word)[1] ?? ""));
   const support = (candidate: string, observed: boolean) => readings.reduce((sum, reading) => {
     const r = fold(reading), c = fold(candidate);
     if (/\d/.test(r)) return sum + (observed && wildcardMatch(r, c) ? 0.75 : 0);
     if (r === c) return sum + 1;
+    if (confusedMatch(reading, candidate)) return sum + 0.9;
     return sum + (Math.min(r.length, c.length) >= 3 && boundedEditDistance(r, c, 1) === 1 ? 0.5 : 0);
   }, 0);
-  const candidates = new Map<string, { spellings: string[]; observed: boolean }>();
+  // `marked` is the dictionary's spelling of a reading that lacks its Turkish marks.
+  const candidates = new Map<string, { spellings: string[]; observed: boolean; marked?: string }>();
   for (const word of lettersOnly) {
     const entry = candidates.get(fold(word)) ?? { spellings: [], observed: true };
     entry.spellings.push(word);
@@ -81,7 +119,16 @@ function chooseWord(slot: Slot, dictionary: Record<string, string[]>) {
   // Dictionary words one edit away from a reading may be what was written.
   for (const word of new Set(lettersOnly)) {
     for (const suggestion of forms(word).flatMap(form => dictionary[form] ?? [])) {
-      if (!/^[\p{L}]+$/u.test(suggestion) || candidates.has(fold(suggestion))) continue;
+      if (!/^[\p{L}]+$/u.test(suggestion)) continue;
+      const same = candidates.get(fold(suggestion));
+      if (same) {
+        // "Dagli" is "Dağlı" without its marks: a known word, not an unknown one.
+        if (same.observed && !same.marked && !same.spellings.some(confirmed)) {
+          same.marked = suggestion;
+          suggested.add(fold(suggestion));
+        }
+        continue;
+      }
       if (boundedEditDistance(fold(suggestion), fold(word), 1) !== 1) continue;
       candidates.set(fold(suggestion), { spellings: [suggestion], observed: false });
       suggested.add(fold(suggestion));
@@ -90,7 +137,7 @@ function chooseWord(slot: Slot, dictionary: Record<string, string[]>) {
   if (!candidates.size) return undefined;
   const scored = [...candidates.entries()].map(([key, entry]) => {
     const exact = entry.observed ? entry.spellings.length : 0;
-    const word = entry.spellings[0];
+    const word = entry.marked ?? entry.spellings[0];
     // An unknown word is trusted as far as the views agree on it: a rare
     // surname read the same way every time stays, while "Beyram" among
     // "Bgyram", "Byram" and "Bgiram" gives way to the dictionary's "Bayram".
@@ -103,10 +150,11 @@ function chooseWord(slot: Slot, dictionary: Record<string, string[]>) {
   const counts = new Map<string, number>();
   for (const spelling of best.entry.spellings) counts.set(spelling, (counts.get(spelling) ?? 0) + 1);
   let word = [...counts.entries()].sort((a, b) =>
-    Number(valid(b[0])) - Number(valid(a[0])) || b[1] - a[1])[0][0];
-  if (!best.entry.observed) {
+    Number(confirmed(b[0])) - Number(confirmed(a[0])) || b[1] - a[1])[0][0];
+  if (!best.entry.observed || (best.entry.marked && !confirmed(word))) {
     const capitals = readings.filter(r => r === upper(r) && /\p{Lu}{2}/u.test(r)).length;
-    word = capitals * 2 > readings.length ? upper(word) : title(word);
+    const spelling = best.entry.marked ?? word;
+    word = capitals * 2 > readings.length ? upper(spelling) : title(spelling);
   }
   const unanimous = lettersOnly.length === readings.length && new Set(readings.map(fold)).size === 1;
   return { word, known: valid(word), unanimous: unanimous && best.entry.observed };
@@ -139,7 +187,7 @@ export async function settleIdentity(output: ScanOutput, reads: IdentityReads,
     }
     const previous = nameWords(output.fullName);
     const letters = [...new Set([...previous, ...slots.flatMap(slot => slot.readings)]
-      .filter(w => !/\d/.test(w)).flatMap(forms))];
+      .filter(w => !/\d/.test(w)).flatMap(w => [w, ...softGVariants(w)]).flatMap(forms))];
     let dictionary: Record<string, string[]> = {};
     try { dictionary = await spellings(letters); } catch { /* Voting still works without the dictionary. */ }
     if (signal.aborted) return output;
@@ -167,6 +215,17 @@ export async function settleIdentity(output: ScanOutput, reads: IdentityReads,
         review.add("fullName");
       }
       if (!chosen.every(choice => choice!.unanimous)) review.add("fullName");
+    }
+    // Every view may read a handwritten ğ the same wrong way ("Kağan" as
+    // "Kaplan"). When a ğ in its place makes a known word, offer that name
+    // too; both are real names, so the teacher decides.
+    const words = result.fullName.trim().split(/\s+/).filter(Boolean);
+    const softG = words.flatMap((word, i) => softGVariants(word)
+      .filter(variant => forms(variant).some(form => dictionary[form]?.includes("=")))
+      .map(variant => words.with(i, variant).join(" ")));
+    if (softG.length) {
+      result.alternatives!.fullName = [...new Set([...(result.alternatives?.fullName ?? [result.fullName]), ...softG])];
+      review.add("fullName");
     }
   }
 
