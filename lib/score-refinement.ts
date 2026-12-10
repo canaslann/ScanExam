@@ -1,5 +1,6 @@
 import { parseScore, sumScores } from "./reader-contract.ts";
 import type { PreparedPaper } from "./paper-preparation.ts";
+import type { ScanOutput } from "./exam.ts";
 
 /** Replacement digits must come from a new visual reading, never subtraction. */
 export async function recoverFastOverflow(first: string[], paper: PreparedPaper,
@@ -127,4 +128,31 @@ export async function refineExcessScores(
     warnings.push("Puan toplamı 100'ü aştı; hücre okumaları çelişkiyi çözemedi. İlk değerler korundu; puanları fotoğrafla karşılaştırın.");
   }
   return { scores, alternatives, reviewFields, warnings };
+}
+
+/**
+ * GLM reads a handwritten 4 as 6 far more often than the reverse: an open 4
+ * ("u", "L") becomes 16 in the table while the cell's own crops show
+ * something else ("IL", blank) and the written Not is 2 lower. Only a cell
+ * already in review (its crops did not confirm the 6) qualifies, and only
+ * when turning exactly one such 6 into 4 makes the scores add up to the
+ * written Not. The read value stays as an alternative and the cell stays in
+ * review. Other digit pairs and several candidates leave the row unchanged.
+ */
+export function preferFourOverSix(output: ScanOutput): ScanOutput {
+  const written = parseScore(output.writtenTotal), sum = sumScores(output.scores);
+  if (written === null || sum === null || sum === written) return output;
+  const review = new Set(output.reviewFields);
+  const candidates = output.scores.flatMap((score, index) =>
+    review.has(`s${index + 1}`) && /^\d{1,3}$/.test(score)
+      ? [...score].flatMap((digit, at) => digit === "6" ? [{ index, value: score.slice(0, at) + "4" + score.slice(at + 1) }] : [])
+      : [],
+  ).filter(({ index, value }) => sumScores(output.scores.map((score, i) => i === index ? value : score)) === written);
+  if (candidates.length !== 1) return output;
+  const [{ index, value }] = candidates, key = `s${index + 1}`;
+  const scores = output.scores.map((score, i) => i === index ? value : score);
+  return { ...output, scores,
+    alternatives: { ...output.alternatives, [key]: [...new Set([output.scores[index], ...(output.alternatives?.[key] ?? []), value])] },
+    warnings: [...(output.warnings ?? []).filter(warning => !warning.startsWith("Kâğıtta yazan toplam (")),
+      `S${index + 1} hücresi ${output.scores[index]} okundu, ancak hücrenin kendi kırpımları 6'yı doğrulamadı. El yazısında 4 sık sık 6 okunduğu ve ${value} kâğıttaki Not ile tuttuğu için ${value} seçildi; okunan değer alternatiflerde.`] };
 }

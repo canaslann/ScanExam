@@ -20,6 +20,7 @@ import { recoverNameFromDate } from "./name-date-recovery.ts";
 import { restoreNameMarks } from "./turkish-name-marks.ts";
 import { settleIdentity, type IdentityReads } from "./identity-consensus.ts";
 import { checkPdfName, checkPdfNumbers } from "./pdf-detail-reader.ts";
+import { preferFourOverSix } from "./score-refinement.ts";
 import { GLM_MODEL } from "./reader-choice.ts";
 
 let warming: Promise<void> | undefined;
@@ -360,6 +361,7 @@ export async function readLocalPaper(
           .catch(() => result);
       }
     }
+    result = preferFourOverSix(result);
     // Each check above sees a few views; settle on what most views of the cells show.
     const settleSignal = AbortSignal.any([bounded, AbortSignal.timeout(5000)]);
     result = await settleIdentity(result, identityReads, words => turkishSpellings(words, settleSignal), settleSignal);

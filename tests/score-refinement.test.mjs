@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
-import { refineConfusableScores, refineExcessScores } from "../lib/score-refinement.ts";
+import { preferFourOverSix, refineConfusableScores, refineExcessScores } from "../lib/score-refinement.ts";
 import { readLocalPaper } from "../lib/local-reader.ts";
 import { verifyPdfGrades } from "../lib/glm-ocr.ts";
 import { strengthenScanInk } from "../lib/paper-preparation.ts";
@@ -231,4 +231,23 @@ test("a slow PDF preparation does not use up the time for filling blank cells", 
   const camera = await readLocalPaper("source", "single", signal, 2, { ...paper, preparationStartedAt: Date.now() - 20_500 });
   assert.deepEqual(camera.scores, ["", ""], "a camera paper keeps the 20 s target from preparation");
   assert.ok(!requested.includes("ink"));
+});
+
+test("an unconfirmed 6 becomes 4 only when that single change matches the written Not", async () => {
+  const row = { scores: ["12","10","10","10","10","7","7","16"], writtenTotal: "80", reviewFields: ["s8"],
+    alternatives: { s8: ["16","IL"] }, warnings: ["Kâğıtta yazan toplam (80) ile puanların toplamı (82) uyuşmuyor. Uyuşmazlığı fotoğrafla kontrol edin."] };
+  const fixed = preferFourOverSix(row);
+  assert.deepEqual(fixed.scores, ["12","10","10","10","10","7","7","14"]);
+  assert.deepEqual(fixed.alternatives.s8, ["16","IL","14"]);
+  assert.ok(fixed.reviewFields.includes("s8"), "the teacher still sees the cell");
+  assert.ok(!fixed.warnings.some(w => w.startsWith("Kâğıtta yazan toplam (")));
+  assert.deepEqual(preferFourOverSix({ ...row, reviewFields: [] }).scores, row.scores, "a 6 confirmed by its own crops stays");
+  assert.deepEqual(preferFourOverSix({ ...row, writtenTotal: "78" }).scores, row.scores, "the Not must match exactly");
+  assert.deepEqual(preferFourOverSix({ ...row, writtenTotal: "82" }).scores, row.scores, "a consistent row is untouched");
+  const two = { ...row, scores: ["16","10","10","10","10","7","7","16"], writtenTotal: "84", reviewFields: ["s1","s8"] };
+  assert.deepEqual(preferFourOverSix(two).scores, two.scores, "two possible cells: no choice is made");
+  assert.deepEqual(preferFourOverSix({ ...row, scores: ["12","10","10","10","10","7","7","14"], writtenTotal: "82" }).scores,
+    ["12","10","10","10","10","7","7","14"], "a 4 is never turned into 6");
+  assert.deepEqual(preferFourOverSix({ ...row, scores: ["12","10","10","10","10","7","7","18"], writtenTotal: "80" }).scores,
+    ["12","10","10","10","10","7","7","18"], "other digit pairs are not guessed");
 });
