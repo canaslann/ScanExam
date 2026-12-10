@@ -368,6 +368,7 @@ export function restoreSession(raw: unknown, resumeReading = true): ScanSession 
         row.metadataApproval,
         row.totalApproval,
         row.error,
+        d.templateIssue,
       ].some((item) => item !== undefined && typeof item !== "string")
     )
       throw new Error("Kontrol verisi geçersiz; mevcut kayıt silinmedi.");

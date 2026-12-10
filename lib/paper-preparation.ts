@@ -27,7 +27,57 @@ export type PreparedPaper = {
   pdfGrades?: { table: string; writtenTotal: string; ink?: string };
   nameRowContext?: string;
   pdfDetail?: { name: string; total: string };
+  /** Only when the form template was not found: whole-page views and the likely cause. */
+  withoutTemplate?: { image: string; ink?: string; issue: TemplateIssue };
 };
+
+export type TemplateIssue =
+  | { kind: "question-count"; found: number; configured: number }
+  | { kind: "score-table" }
+  | { kind: "form" };
+
+/** Why the template was not found, told in words the person scanning can act on. */
+export function templateIssueText(issue: TemplateIssue) {
+  const read = "Bu satır şablonsuz, sayfanın tamamı okunarak dolduruldu; bütün alanları kâğıtla karşılaştırın.";
+  if (issue.kind === "question-count")
+    return `Şablon algılanamadı: kâğıttaki puan tablosunda ${issue.found} soru sütunu var, ayarlarda ${issue.configured} soru seçili. Soru sayısını ${issue.found} yapıp yeni sınav açın ya da kâğıdı doğru sınava ekleyin. ${read}`;
+  if (issue.kind === "score-table")
+    return `Şablon algılanamadı: üst form (Ad Soyad, Numara) bulundu ama puan tablosu ölçülemedi. Tablonun çizgileri silik, kesik ya da görüntünün dışında olabilir; tablonun tamamı görünecek şekilde yeniden tarayın. ${read}`;
+  return `Şablon algılanamadı: kâğıdın üst formu tanınan sınav kâğıdı şablonuna benzemiyor (başlık, Ad Soyad / Numara satırları ve sınav kuralları kutusunun çizgileri beklenen düzende değil). Farklı bir şablon ya da eksik taranmış bir sayfa olabilir. ${read}`;
+}
+
+/**
+ * The template was not found. Prepare one whole-page view for a plain reading
+ * and measure the likely cause. A different question count is reported only
+ * when the table is actually found with that count.
+ */
+async function prepareWithoutTemplate(data: Buffer, width: number, height: number, questionCount: number, pdf: boolean) {
+  const top = await sharp(data).extract({ left: 0, top: 0, width, height: Math.min(height, Math.round(width * 0.85)) });
+  const band = await top.clone().resize({ width: Math.min(800, width) }).raw().toBuffer({ resolveWithObject: true });
+  // A blank or nearly blank image is not a page to read: it keeps failing as
+  // before instead of becoming an empty row.
+  let darkPixels = 0;
+  for (let i = 0; i < band.data.length; i += band.info.channels) if (band.data[i] + band.data[i + 1] + band.data[i + 2] < 384) darkPixels++;
+  if (darkPixels < (band.info.width * band.info.height) * 0.004) return undefined;
+  let formFound = false;
+  const columnCounts = new Set<number>();
+  for (const fit of [false, true]) {
+    detectPaperLayout(band.data, band.info.width, band.info.height, band.info.channels, (stage, geometry) => {
+      // Score candidates are measured only after the header passed every check.
+      if (stage === "scoreCandidates") formFound = true;
+      if (stage === "scoreColumns" && Array.isArray(geometry) && geometry.length >= 3 && geometry.length <= 32)
+        columnCounts.add(geometry.length - 2);
+    }, questionCount, false, fit);
+  }
+  let issue: TemplateIssue = { kind: formFound ? "score-table" : "form" };
+  for (const found of columnCounts) {
+    if (found === questionCount || issue.kind === "question-count") continue;
+    if ([false, true].some(fit => detectPaperLayout(band.data, band.info.width, band.info.height, band.info.channels,
+      undefined, found, false, fit))) issue = { kind: "question-count", found, configured: questionCount };
+  }
+  const image = (await top.resize({ width: Math.min(1280, width) }).jpeg({ quality: 92 }).toBuffer()).toString("base64");
+  return { image, ink: pdf ? await strengthenScanInk(image) : undefined, issue };
+}
 
 /** Darken colored pen strokes in a reading copy while retaining printed labels and rules. */
 export async function strengthenScanInk(image: string, view: "table" | "detail" | "ink" = "table") {
@@ -108,7 +158,8 @@ export async function prepareServerPaper(bytes: Uint8Array, questionCount: numbe
       image = buffer.toString("base64");
     }
   }
-  if (!layout) return { image, preparationStartedAt };
+  if (!layout) return { image, preparationStartedAt,
+    withoutTemplate: await prepareWithoutTemplate(oriented.data, oriented.info.width, oriented.info.height, questionCount, pdf) };
   const scale = width / analysisWidth;
   const crop = async (box: { left: number; top: number; width: number; height: number }, zoom = 1) => {
     const left = Math.round(box.left * scale), top = Math.round(box.top * scale);

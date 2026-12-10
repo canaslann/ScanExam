@@ -82,7 +82,11 @@ export function ExamApp() {
   const approvalProblem = selectedRow ? approvalIssue(session, selectedRow) : undefined;
   const metadataReview = selectedRow && selectedRow.metadataApproval !== metadataSignature(session, selectedRow)
     ? metadataWarnings(session, selectedRow) : [];
-  const readingDetails = [...new Set(selectedRow?.draft.warnings || [])];
+  // Without a template the cause and the unplaced score line lead the panel.
+  const templateHints = selectedRow?.draft.templateIssue
+    ? (selectedRow.draft.warnings || []).filter(warning => warning.startsWith("Puan satırı \"")) : [];
+  const readingDetails = [...new Set(selectedRow?.draft.warnings || [])]
+    .filter(warning => warning !== selectedRow?.draft.templateIssue && !templateHints.includes(warning));
   const rosterMatch = selectedRow?.draft.rosterMatch?.rosterId === session.roster?.id ? selectedRow?.draft.rosterMatch : undefined;
   const scoreSum = selectedRow ? sumScores(selectedRow.draft.scores) : null;
   const totalMismatch = selectedRow && scoreSum !== null && !approvalProblem &&
@@ -615,6 +619,11 @@ export function ExamApp() {
                             PÇ kontrolü
                           </p>
                         )}
+                      {row.status === "done" && row.draft.templateIssue && (
+                        <p className="mt-1 font-medium text-warning-text" title={row.draft.templateIssue}>
+                          Şablon bulunamadı · tüm alanları kontrol edin
+                        </p>
+                      )}
                       {row.error && (
                         <p className="mt-1 text-danger-text">{row.error}</p>
                       )}
@@ -794,6 +803,13 @@ export function ExamApp() {
                 </section>
                 <section aria-label="Okunan veriler" className="min-h-0 space-y-4 overflow-y-auto p-4">
                   <h3 className="text-sm font-semibold">Okunan veriler</h3>
+                  {selectedRow.draft.templateIssue && (
+                    <div role="alert" className="rounded-lg border border-warning-border bg-warning-soft p-3 text-xs leading-5 text-warning-text">
+                      <p className="text-sm font-semibold">Şablon bulunamadı</p>
+                      <p className="mt-1">{selectedRow.draft.templateIssue}</p>
+                      {templateHints.map(hint => <p key={hint} className="mt-1">{hint}</p>)}
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 gap-3 min-[400px]:grid-cols-2">
                     {reviewField("fullName")}
                     {reviewField("studentNumber")}

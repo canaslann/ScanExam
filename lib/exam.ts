@@ -81,7 +81,9 @@ export type ScanDraft = {
   engine?: "local-vision" | "tesseract";
   checkMode?: "single" | "double";
   elapsedMs?: number;
-  readingStrategy?: "regions" | "compact-table" | "full-table" | "mixed";
+  readingStrategy?: "regions" | "compact-table" | "full-table" | "mixed" | "full-page";
+  /** Set when the form template was not found and the page was read whole: the likely cause. */
+  templateIssue?: string;
 };
 
 export type ScanOutput = ScanDraft & {

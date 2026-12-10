@@ -21,6 +21,7 @@ import { restoreNameMarks } from "./turkish-name-marks.ts";
 import { settleIdentity, type IdentityReads } from "./identity-consensus.ts";
 import { checkPdfName, checkPdfNumbers } from "./pdf-detail-reader.ts";
 import { preferFourOverSix } from "./score-refinement.ts";
+import { readWithoutTemplate } from "./template-fallback.ts";
 import { GLM_MODEL } from "./reader-choice.ts";
 
 let warming: Promise<void> | undefined;
@@ -195,7 +196,8 @@ export async function readLocalPaper(
   try {
     signal.throwIfAborted();
     const paper = prepared ?? await prepareServerPaper(Buffer.from(image, "base64"), questionCount, checkMode === "single");
-    if ((!paper.regions || !paper.identity) && !(checkMode === "single" && paper.fastScoresImage && paper.identityImage))
+    const templateFound = !!(paper.regions && paper.identity) || (checkMode === "single" && !!paper.fastScoresImage && !!paper.identityImage);
+    if (!templateFound && !paper.withoutTemplate)
       throw new ReaderError("Şablon algılanamadı. Ad soyad, öğrenci numarası ve puan tablosu görünecek şekilde kağıdı tarayın.", 422);
     const processingStarted = paper.preparationStartedAt ?? started;
     // A PDF page waits in no one's hands. Its preparation (a failed form
@@ -255,6 +257,13 @@ export async function readLocalPaper(
       if (!result.done || result.done_reason === "length" || typeof result.response !== "string")
         throw new ReaderError("GLM okuması tamamlanamadı; kısmi sonuç kaydedilmedi.", 502);
       return result.response;
+    }
+    // No measured cells: one plain whole-page reading, every field in review.
+    // The row says why the template was not found instead of failing.
+    if (!templateFound) {
+      const output = await readWithoutTemplate(paper, questionCount, (image, tokens) => sendRead(image, "Text Recognition:", tokens, bounded));
+      signal.throwIfAborted();
+      return { ...output, checkMode: "single", elapsedMs: Date.now() - processingStarted };
     }
     const read = async (): Promise<ScanOutput> => {
       const readText = (part: string, tokens: number) => nativeRead(part, "Text Recognition:", tokens);

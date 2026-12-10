@@ -151,7 +151,7 @@ Modeller zaten kuruluysa tekrar indirilmez. Geliştirme için `npm run dev`; ür
 | İsim veya numara eksik ya da yanlış | Kaynak fotoğrafı kontrol edin; okunan diğer değerler hücrenin alternatiflerindedir. Belirsiz el yazısında (ör. `7`/`2`, `9`/`3`) model hata yapabilir. Kesin numara/isim için Excel öğrenci listesini yükleyin; okumalar listedeki öğrencilerle eşleştirilir. |
 | Motor bulunamadı / bağlantı kurulamadı | Kurulumu tamamlayıp uygulamayı yeniden açın; `work/reader/service.log` dosyasını inceleyin. Varsayılan motor adresi `http://127.0.0.1:11435`. |
 | İlk okuma yavaş | İlk model yüklemesini ve CPU/RAM paylaşımını hesaba katın. |
-| "Şablon algılanamadı" | Soru sayısının kâğıttaki soru sütunu sayısıyla aynı olduğunu ve puan tablosunun tüm çizgileriyle görüntüde bulunduğunu kontrol edin. |
+| "Şablon bulunamadı" (sarı uyarı) | Satır hata vermez: sayfa şablonsuz, bütünüyle okunur ve bütün alanlar sarı gelir. Uyarı nedeni söyler: kâğıttaki soru sütunu sayısı ayardan farklıysa (ör. "kâğıtta 5 soru sütunu var, ayarlarda 6 soru seçili") doğru soru sayısıyla yeni sınav açın; puan tablosu ölçülemediyse tablonun tamamını yeniden tarayın; üst form tanınmıyorsa farklı bir şablondur, alanları kâğıttan kontrol edin. Puan satırı sütunlara oturmazsa okunan satır uyarıda gösterilir, puanlar kaydırılarak yazılmaz. Boş görüntüler eskisi gibi reddedilir. |
 | Telefonda kamera açılmıyor | Güvenilir HTTPS, güncel normal tarayıcı ve kamera izni kullanın. |
 | Telefon eski sürümü gösteriyor | Aktarımı tamamlayıp `phone:stop` ve `phone` ile yeniden başlatın; yeni adresi açın. |
 | Sarı hücre / toplam farkı | Kaynak fotoğrafı kontrol edin. İki model okumasının uyuşması tek başına doğruluk kanıtı değildir. |
