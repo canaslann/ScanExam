@@ -136,8 +136,11 @@ export async function checkPdfNumbers(output: ScanOutput,paper: PreparedPaper,re
     if (signal.aborted) return output;
     const lines = (await text(await framed(detail.total,h))).split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
     const values = lines[0]?.split(/\s+/);
-    if (lines.length===2 && values.length===output.scores.length && values.every(v=>parseScore(v)!==null)) {
-      rows.push(values);
+    // A blank question cell leaves the score line shorter ("5 18 25" for four
+    // questions). The second line is still the written Not; only a complete
+    // line can propose question scores.
+    if (lines.length===2 && values.length<=output.scores.length && values.every(v=>parseScore(v)!==null)) {
+      if (values.length===output.scores.length) rows.push(values);
       observedTotals.push(lines[1]);
     }
   }

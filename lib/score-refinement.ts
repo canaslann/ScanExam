@@ -65,8 +65,14 @@ export async function refineConfusableScores(
     for (const view of views) reads.push(await read(view));
     const original = parseScore(first[index]);
     const evidence = reads.map(cellDigits);
-    // Formatting noise ("13.", "1.5", blank) is not a different digit.
-    if (!evidence.some(value => value !== null && Number(value) !== original)) continue;
+    // Formatting noise ("13.", "1.5", blank) is not a different digit. A
+    // digit-shaped letter is: an open 4 drawn like L reads "IL" on its own
+    // while the table guessed 16. It changes no score, but unless another crop
+    // shows the table's number, the cell goes to the teacher. A lone letter
+    // ("n") stays noise.
+    const letterShaped = reads.some(read => /^(?=.*[A-Za-z])[0-9A-Za-z]{2,3}$/.test(read.trim()));
+    const differs = evidence.some(value => value !== null && Number(value) !== original);
+    if (!differs && !(letterShaped && !evidence.some(value => value !== null && Number(value) === original))) continue;
     const key = `s${index + 1}`;
     alternatives[key] = [...new Set([first[index], ...reads].filter(Boolean))];
     reviewFields.push(key);

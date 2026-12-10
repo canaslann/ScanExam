@@ -192,3 +192,43 @@ test("formatting noise in a cell crop is not a different digit, and decimal grad
   assert.deepEqual(decimal.scores, ["4,5"]);
   assert.deepEqual(decimal.reviewFields, ["s1"]);
 });
+
+test("a digit-shaped letter reading sends the cell to review without changing the score", async () => {
+  const flagged = await refineConfusableScores(["16"], cells(1), async image => image.startsWith("cell") ? "IL" : "");
+  assert.deepEqual(flagged.scores, ["16"], "letters never become a score");
+  assert.deepEqual(flagged.reviewFields, ["s1"]);
+  assert.deepEqual(flagged.alternatives.s1, ["16", "IL"]);
+  const confirmed = await refineConfusableScores(["18"], cells(1), async image => image.startsWith("cell") ? "1Y" : "18");
+  assert.deepEqual(confirmed.reviewFields, [], "another crop showing the table's number settles the cell");
+  for (const noise of ["n", "abcd", "1 4"]) {
+    const result = await refineConfusableScores(["14"], cells(1), async () => noise);
+    assert.deepEqual(result.reviewFields, [], `"${noise}" stays noise`);
+  }
+});
+
+test("a slow PDF preparation does not use up the time for filling blank cells", async t => {
+  const previousFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = previousFetch; });
+  const requested = [];
+  const table = values => `<table><tr><td>Puan:</td>${values.map(v => `<td>${v}</td>`).join("")}</tr><tr><td>Not:</td><td>40</td></tr></table>`;
+  globalThis.fetch = async (_url, options) => {
+    const [image] = JSON.parse(options.body).images;
+    requested.push(image);
+    await new Promise(done => setTimeout(done, 5));
+    options.signal?.throwIfAborted();
+    const response = image === "identity" ? "Adi Soyadi Ornek Ogrenci\nNumarasi 00001234567"
+      : image === "color" ? table(["", ""]) : image === "ink" ? table(["30", "10"]) : "";
+    return Response.json({ done: true, done_reason: "stop", response });
+  };
+  const signal = new AbortController().signal;
+  const paper = { image: "source", fastScoresImage: "color", inkScoresImage: "ink", identityImage: "identity", scoreTableRead: true };
+  const slow = Date.now() - 19_500;
+  const pdf = await readLocalPaper("source", "single", signal, 2,
+    { ...paper, preparationStartedAt: slow, pdfGrades: { table: "grades", writtenTotal: "detail" } });
+  assert.deepEqual(pdf.scores, ["30", "10"]);
+  assert.ok(requested.includes("ink"));
+  requested.splice(0);
+  const camera = await readLocalPaper("source", "single", signal, 2, { ...paper, preparationStartedAt: Date.now() - 20_500 });
+  assert.deepEqual(camera.scores, ["", ""], "a camera paper keeps the 20 s target from preparation");
+  assert.ok(!requested.includes("ink"));
+});

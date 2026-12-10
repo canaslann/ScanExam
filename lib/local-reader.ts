@@ -197,6 +197,12 @@ export async function readLocalPaper(
     if ((!paper.regions || !paper.identity) && !(checkMode === "single" && paper.fastScoresImage && paper.identityImage))
       throw new ReaderError("Şablon algılanamadı. Ad soyad, öğrenci numarası ve puan tablosu görünecek şekilde kağıdı tarayın.", 422);
     const processingStarted = paper.preparationStartedAt ?? started;
+    // A PDF page waits in no one's hands. Its preparation (a failed form
+    // rectification alone can take 5 s) must not use up the time for the cell
+    // checks: pale pen can leave the first table read blank, and the cell
+    // reads are then the only way to the scores. Camera papers keep counting
+    // from preparation, so the paper is not held longer.
+    const checksStarted = paper.pdfGrades ? Date.now() : processingStarted;
     // The 20s target limits optional checks, never the primary transcription.
     const remaining = PAPER_TIMEOUT_MS - (Date.now() - processingStarted);
     if (remaining <= 0)
@@ -253,7 +259,7 @@ export async function readLocalPaper(
       const readText = (part: string, tokens: number) => nativeRead(part, "Text Recognition:", tokens);
       if (checkMode === "single" && paper.fastScoresImage && paper.identityImage) {
         const recoverySignal = AbortSignal.any([bounded, AbortSignal.timeout(Math.max(1,
-          FAST_RECOVERY_TARGET_MS - (Date.now() - processingStarted)))]);
+          FAST_RECOVERY_TARGET_MS - (Date.now() - checksStarted)))]);
         const recover = (part: string, tokens: number) => nativeRead(part, "Text Recognition:", tokens, recoverySignal);
         return readFastPaper(paper, questionCount, nativeRead,
           () => readFastIdentity(paper, questionCount, readText, signal, recover), signal,
@@ -311,7 +317,7 @@ export async function readLocalPaper(
       }
     }
     const verificationMs = checkMode === "single"
-      ? FAST_RECOVERY_TARGET_MS - (Date.now() - processingStarted)
+      ? FAST_RECOVERY_TARGET_MS - (Date.now() - checksStarted)
       : 8000;
     if (paper.pdfGrades && verificationMs > 0 && !bounded.aborted) {
       const gradeSignal = AbortSignal.any([bounded, AbortSignal.timeout(verificationMs)]);
@@ -321,7 +327,7 @@ export async function readLocalPaper(
       }, gradeSignal);
     }
     const identityVerificationMs = checkMode === "single"
-      ? FAST_RECOVERY_TARGET_MS - (Date.now() - processingStarted)
+      ? FAST_RECOVERY_TARGET_MS - (Date.now() - checksStarted)
       : verificationMs;
     if (paper.identity && !bounded.aborted) {
       const verificationSignal = AbortSignal.any([bounded, AbortSignal.timeout(Math.max(1, identityVerificationMs))]);
