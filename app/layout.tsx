@@ -6,8 +6,9 @@ export const metadata: Metadata = {
   title: "Scan Exam",
   description: "Sınav kâğıtlarının üst bölümünü okuyup kontrollü biçimde Excel'e aktaran mobil uygulama.",
   icons: {
-    icon: "/favicon.svg",
-    shortcut: "/favicon.svg",
+    // The version makes browsers drop the previously cached (blue) icon.
+    icon: "/favicon.svg?v=2",
+    shortcut: "/favicon.svg?v=2",
   },
 };
 

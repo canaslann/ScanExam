@@ -115,7 +115,7 @@ export function RapidCamera({questionCount,enabled,onCapture}:{
       <Button className="camera-toggle" disabled={!enabled&&!active} onClick={()=>{setSaving(false);setFlash(false);setPhase("preparing");setMessage(active?"Kamera kapalı":"Kamera hazırlanıyor…");setActive(!active);}}>
         <Camera className="size-4"/>{active?"Kamerayı kapat":"Kamerayı aç"}
       </Button>
-      {devices.length>0&&<select aria-label="Kamera seçimi" value={device} disabled={saving} onChange={event=>setDevice(event.target.value)} className="min-w-0 max-w-full rounded-lg border border-input bg-muted px-2 py-2 text-sm text-foreground">
+      {devices.length>0&&<select aria-label="Kamera seçimi" value={device} disabled={saving} onChange={event=>setDevice(event.target.value)} className="ui-select">
         <option value="">Otomatik kamera</option>{devices.map((item,i)=><option key={item.deviceId} value={item.deviceId}>{item.label||`Kamera ${i+1}`}</option>)}
       </select>}
       {active&&<Button variant="ghost" disabled={saving} onClick={()=>{controller.current.reset();setFlash(false);setPhase("searching");setMessage("Sonraki kâğıt için hazır.");}}><RotateCcw className="size-4"/>Sonraki kâğıda hazırla</Button>}

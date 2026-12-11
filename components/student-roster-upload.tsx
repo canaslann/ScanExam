@@ -47,14 +47,14 @@ export function StudentRosterUpload({ roster, disabled, command }: { roster?: St
   }
   const columnCount = sheet ? Math.max(...sheet.rows.slice(0, 30).map(row => row.length)) : 0;
   const label = (i: number) => `${i + 1}. sütun${columns.headerRow >= 0 && sheet?.rows[columns.headerRow]?.[i] ? ` · ${sheet.rows[columns.headerRow][i]}` : ""}`;
-  const selectClass = "w-full rounded-lg border border-input bg-muted px-2 py-2 text-sm";
-  return <div className="space-y-3 rounded-xl border border-input p-4">
+  const selectClass = "ui-select w-full";
+  return <div className="subtle-box space-y-3 p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><p className="flex items-center gap-2 text-sm font-medium"><FileSpreadsheet className="size-4" />Öğrenci listesi <span className="font-normal text-muted-foreground">(isteğe bağlı)</span></p>
+      <div><p className="flex items-center gap-2 text-sm font-semibold"><FileSpreadsheet className="size-4 text-primary" />Öğrenci listesi <span className="font-normal text-muted-foreground">(isteğe bağlı)</span></p>
         <p className="mt-1 text-xs text-muted-foreground">{roster ? `${roster.fileName} · ${roster.students.length} öğrenci · etkin` : "Excel listesi yüklerseniz isim ve numaralar listedeki öğrencilerle eşleştirilir."}</p></div>
       <div className="flex flex-wrap gap-2">
         <input ref={input} type="file" accept=".xlsx,.xls,.csv" className="hidden" aria-label="Excel öğrenci listesi seç" onChange={e => void open(e.target.files?.[0])} />
-        <Button variant="outline" disabled={disabled || busy} onClick={() => input.current?.click()}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Upload className="size-4" />}{roster ? "Listeyi değiştir" : "Excel öğrenci listesi yükle"}</Button>
+        <Button variant="outline" disabled={disabled || busy} onClick={() => input.current?.click()}>{busy ? <LoaderCircle className="size-4 animate-spin" /> : <Upload className="size-4" />}{roster ? "Listeyi değiştir" : "Excel listesi yükle"}</Button>
         {roster && <Button variant="ghost" disabled={disabled || busy} onClick={() => void remove()}><Trash2 className="size-4" />Listeyi kaldır</Button>}
       </div>
     </div>

@@ -298,7 +298,7 @@ export function LiveCamera({
             aria-label="Kamera seçimi"
             value={device}
             onChange={(e) => setDevice(e.target.value)}
-            className="min-w-0 max-w-full rounded-lg border border-input bg-muted px-2 py-2 text-sm text-foreground"
+            className="ui-select"
           >
             <option value="">Otomatik kamera</option>
             {devices.map((item, i) => (
